@@ -12,7 +12,7 @@ import type {
   LayerView,
 } from './layer-types'
 
-const PALETTE = [
+export const PALETTE = [
   '#e6b56a',
   '#78c6c0',
   '#e78282',
@@ -81,7 +81,7 @@ function dataBytes(value: unknown): number {
   }
 }
 
-function colorFor(index: number): string {
+export function colorFor(index: number): string {
   return PALETTE[index % PALETTE.length]
 }
 

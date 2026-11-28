@@ -2,6 +2,7 @@ import { layerAIFlagsRevision, resetLayerAIFlags, type LayerAIKind } from './lay
 import { resetRealAIFlags } from './real-places'
 import type { LayerAIPart, LayerChatState } from './layer-types'
 import type { RealPlacePart, Settings } from './types'
+import { DEFAULT_OVERLAY_PREFS, normalizeOverlayPrefs } from './overlay-types'
 
 export const MODULE_NAME = 'tavern-map'
 
@@ -38,6 +39,7 @@ export const DEFAULT_SETTINGS: Settings = {
   realFavoriteSource: false,
   realFavoriteWiki: false,
   realMapContext: true,
+  overlay: { ...DEFAULT_OVERLAY_PREFS, picks: [] },
   layerMapContext: false,
   realNoteAI: true,
   realNearbyAI: true,
@@ -130,6 +132,7 @@ export function loadSettings(ctx: { extensionSettings?: Record<string, unknown> 
       number(value.routePoiRadiusM, DEFAULT_SETTINGS.routePoiRadiusM, 25, 500),
     ),
     realMapContext: layerMapContext ? false : realMapContext,
+    overlay: normalizeOverlayPrefs(value.overlay),
     layerMapContext,
     realRouteMax: Math.round(number(value.realRouteMax, DEFAULT_SETTINGS.realRouteMax, 1, 30)),
     realRouteCurrentOnly: value.realRouteCurrentOnly === true,

@@ -1,3 +1,4 @@
+import type { OverlayPrefs } from './overlay-types'
 export type LatLng = { lat: number; lng: number }
 
 export type RouteProfile = 'foot' | 'driving' | 'transit'
@@ -212,6 +213,8 @@ export type Settings = {
   realFavoriteCoords: boolean
   realFavoriteSource: boolean
   realFavoriteWiki: boolean
+  /** Real-map overlays: view, AI mode, time cursor and records sent to the AI. */
+  overlay: OverlayPrefs
   /** Include the real-world OSM map scene block in AI context. */
   realMapContext: boolean
   /** Include the imported layer-map scene block in AI context. */

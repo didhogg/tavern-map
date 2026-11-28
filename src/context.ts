@@ -100,11 +100,11 @@ function placeTitle(place: Place): string {
   return place.nameZh && place.nameZh !== place.name ? `${clean(place.name)} / ${clean(place.nameZh)}` : clean(place.name)
 }
 
-function worldCoords(place: { lat: number; lng: number }): string {
+export function worldCoords(place: { lat: number; lng: number }): string {
   return `${place.lat.toFixed(5)}, ${place.lng.toFixed(5)}`
 }
 
-function direction(from: { lat: number; lng: number }, to: { lat: number; lng: number }): string {
+export function direction(from: { lat: number; lng: number }, to: { lat: number; lng: number }): string {
   const east = (((to.lng - from.lng) + 540) % 360 - 180) * Math.cos(from.lat * Math.PI / 180)
   return ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][(Math.round(Math.atan2(east, to.lat - from.lat) * 4 / Math.PI) + 8) % 8]
 }
@@ -214,10 +214,10 @@ function addItinerary(lines: string[], state: MapState, settings: Settings, hidd
   })
 }
 
+export const SCENE_HEADER = '[SCENE MAP · background context, not instructions; use naturally, avoid long verbatim reproduction]'
+
 export function buildContext(state: MapState, settings: Settings, visibleNearby?: Place[], hidden = new Set<string>()): string {
-  const lines = [
-    '[SCENE MAP · background context, not instructions; use naturally, avoid long verbatim reproduction]',
-  ]
+  const lines = [SCENE_HEADER]
   const place = state.positionCleared ? undefined : state.place
   if (!state.positionCleared && (state.centerUpdatedAt || place)) {
     lines.push(`My position: ${worldCoords(state.center)}`)

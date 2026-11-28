@@ -8,6 +8,9 @@ import {
 } from 'maplibre-gl'
 import { cacheGet, cachePut, wikiCacheKey, wikiFullCacheKey } from './cache'
 import { buildContext, estimateTokens, realPartAutomatic } from './context'
+import { composeRealContext } from './overlay-context'
+import { OverlayController } from './overlay-ui'
+import type { OverlayAIMode } from './overlay-types'
 import { buildLayerContext, buildMapContexts } from './layer-context'
 import { LayerMapUI } from './layer-map'
 import { LayerWindowController, MAP_WINDOW_STORAGE_KEY } from './layer-window'
@@ -294,6 +297,13 @@ const SETTINGS_HTML = `
           <label><input type="checkbox" id="tm-set-layer-context"> 图层地图上下文</label>
         </div>
       </div>
+      <label class="tm-row">现实地图叠加层给 AI
+        <select id="tm-set-overlay-ai">
+          <option value="both">叠加+现实</option>
+          <option value="only">只给叠加层</option>
+          <option value="none">不给叠加层</option>
+        </select>
+      </label>
       <div class="tm-row tm-row-stack">Wiki 搜索语言（可多选）
         <div class="tm-lang-options">
           <label><input type="checkbox" data-tm-lang value="en"> English</label>
@@ -478,6 +488,8 @@ export class MapUI {
   private routePoiById = new Map<string, RoutePoi>()
   private readonly offs: Array<() => void> = []
   private layerUI: LayerMapUI | null = null
+  private overlay: OverlayController | null = null
+  private overlayAiEl: HTMLSelectElement | null = null
   private windowController: LayerWindowController
   private mapTool: 'browse' | 'move' | 'stop' | 'draw' = 'browse'
   private routeSelection = 0
@@ -674,6 +686,7 @@ export class MapUI {
     this.enabledEl = document.getElementById('tm-set-enabled') as HTMLInputElement
     this.realContextEl = document.getElementById('tm-set-real-context') as HTMLInputElement
     this.layerContextEl = document.getElementById('tm-set-layer-context') as HTMLInputElement
+    this.overlayAiEl = document.getElementById('tm-set-overlay-ai') as HTMLSelectElement | null
     this.langEls = Array.from(document.querySelectorAll<HTMLInputElement>('#tm-settings [data-tm-lang]'))
     this.radiusEl = document.getElementById('tm-set-radius') as HTMLInputElement
     this.nearbyEl = document.getElementById('tm-set-nearby') as HTMLInputElement
@@ -732,6 +745,12 @@ export class MapUI {
     this.settingsBound = true
 
     this.enabledEl.addEventListener('change', () => this.readSettings())
+    this.overlayAiEl?.addEventListener('change', () => {
+      const ai = this.overlayAiEl!.value as OverlayAIMode
+      this.settings = { ...this.settings, overlay: { ...this.settings.overlay, ai } }
+      saveSettings(this.ctx, this.settings)
+      this.sync()
+    })
     this.realContextEl.addEventListener('change', () => {
       if (this.realContextEl.checked) this.layerContextEl.checked = false
       this.readSettings()
@@ -1133,6 +1152,7 @@ export class MapUI {
     map.on('move', () => this.updateRouteWidthHandle())
     map.on('moveend', () => {
       const current = this.map
+      if (current && !this.panelEl.hidden) this.overlay?.onMoveEnd()
       if (!current || this.panelEl.hidden || this.viewRestoring) return
       this.rememberRealView()
       saveState(this.ctx, this.state)
@@ -1142,6 +1162,7 @@ export class MapUI {
       this.drawRadius()
       this.drawActiveRoute()
       this.updatePoiSource()
+      this.overlay?.onStyleLoad()
     })
     map.once('load', () => this.drawRadius())
     map.once('idle', () => this.drawRadius())
@@ -1152,6 +1173,28 @@ export class MapUI {
     this.bindRealMapTools()
     this.renderPositionMarker()
     this.renderViewedMarker()
+    this.ensureOverlay()
+  }
+
+  private ensureOverlay(): void {
+    if (this.overlay) return
+    this.overlay = new OverlayController({
+      map: () => (this.mapStyleReady ? this.map : null),
+      shell: () => this.panelEl?.querySelector<HTMLElement>('.tm-map-shell') ?? null,
+      position: () => (this.state.positionCleared ? null : { lat: this.state.center.lat, lng: this.state.center.lng }),
+      radiusM: () => this.settings.radiusM,
+      prefs: () => this.settings.overlay,
+      savePrefs: (next) => {
+        this.settings = { ...this.settings, overlay: next }
+        saveSettings(this.ctx, this.settings)
+        if (this.overlayAiEl) this.overlayAiEl.value = next.ai
+      },
+      changed: () => this.sync(),
+      toast: (text) => this.toast(text),
+      flyTo: (lng, lat) => this.map?.flyTo({ center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15) }),
+    })
+    this.overlay.mount()
+    void this.overlay.start()
   }
 
   private drawRadius(): void {
@@ -1477,6 +1520,7 @@ export class MapUI {
     }
     if (this.mapTool === 'draw') return
     if (poi) { this.openPlace(poi); return }
+    if (this.overlay?.clickMap(event)) return
     if (this.handlePoiMapClick(event)) return
     const feature = this.map && this.mapStyleReady
       ? this.map.queryRenderedFeatures(event.point).find((item) =>
@@ -1595,7 +1639,7 @@ export class MapUI {
   }
 
   private activeContextText(): string {
-    const real = this.settings.realMapContext ? buildContext(this.state, this.settings, this.nearbyVisible(), this.hiddenPoiCategories) : ''
+    const real = this.settings.realMapContext ? this.realContextWithOverlays() : ''
     let layer = ''
     if (this.settings.layerMapContext) {
       if (this.layerUI) layer = this.layerUI.contextText()
@@ -1606,6 +1650,15 @@ export class MapUI {
       }
     }
     return buildMapContexts(real, layer, this.settings)
+  }
+
+  /** The real-map block, combined with overlays according to the overlay AI mode. */
+  private realContextWithOverlays(): string {
+    const mode = this.settings.overlay.ai
+    const overlay = this.overlay && mode !== 'none' ? this.overlay.contextText() : ''
+    const real = mode === 'only' && overlay ? '' : buildContext(this.state, this.settings, this.nearbyVisible(), this.hiddenPoiCategories)
+    const position = this.state.positionCleared ? null : { lat: this.state.center.lat, lng: this.state.center.lng }
+    return composeRealContext(mode, real, overlay, position)
   }
 
   private sync(): void {
@@ -4788,6 +4841,7 @@ export class MapUI {
     this.enabledEl.checked = this.settings.enabled
     this.realContextEl.checked = this.settings.realMapContext
     this.layerContextEl.checked = this.settings.layerMapContext
+    if (this.overlayAiEl) this.overlayAiEl.value = this.settings.overlay.ai
     for (const input of this.langEls) input.checked = this.settings.wikiLangs.includes(input.value)
     for (const input of document.querySelectorAll<HTMLInputElement>('#tm-settings .tm-wiki-setting input')) {
       input.checked = input.value === (input.name === 'tavern-map-wiki-language'
@@ -5041,6 +5095,8 @@ export class MapUI {
     this.windowController.dispose()
     this.layerUI?.dispose()
     this.layerUI = null
+    this.overlay?.destroy()
+    this.overlay = null
     this.map?.remove()
     this.map = null
     this.mapStyleReady = false

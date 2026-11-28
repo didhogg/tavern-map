@@ -1,6 +1,6 @@
 {
   "name": "tavern-map",
-  "version": "0.11.2",
+  "version": "0.12.0",
   "private": true,
   "type": "module",
   "description": "Standalone SillyTavern map extension: real-world map, nearby places, Wikipedia, prompt injection.",
@@ -10,9 +10,12 @@
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {
-    "maplibre-gl": "^6.16.0"
+    "@mapbox/tilebelt": "^2.0.2",
+    "maplibre-gl": "^6.16.0",
+    "papaparse": "^5.7.1"
   },
   "devDependencies": {
+    "@types/papaparse": "^5.5.2",
     "fake-indexeddb": "^6.2.8",
     "typescript": "^7.0.2",
     "vite": "^8.3.5"
