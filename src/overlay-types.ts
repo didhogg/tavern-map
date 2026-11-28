@@ -50,6 +50,24 @@ export type OverlayDisplay = {
   minZoom: number
   /** Online layers: maximum records per tile request. */
   perTileLimit: number
+  /** Most records listed in "nearby" for this layer; unset = the real map's nearby limit. */
+  nearbyMax?: number
+  /** Most records listed per itinerary leg; unset = the real map's per-leg limit. */
+  routeMax?: number
+}
+
+/** How one column is shown. The data itself is never changed. */
+export type OverlayFieldMeta = {
+  /** Display name; unset = the original column name. */
+  label?: string
+  /** Explanation from a data-description file or the portal. */
+  description?: string
+  /** Shown in the record details (default yes). */
+  detail?: boolean
+  /** Sent to the AI with a picked record (default yes). */
+  ai?: boolean
+  /** Shown in nearby / along-route lines (default no). */
+  list?: boolean
 }
 
 export type OverlaySpec = {
@@ -59,6 +77,12 @@ export type OverlaySpec = {
   /** Column names in source order. */
   columns: string[]
   fields: OverlayFieldMap
+  /** Per-column display settings, keyed by original column name. */
+  fieldMeta?: Record<string, OverlayFieldMeta>
+  /** Columns joined to make a record's title. */
+  titleColumns?: string[]
+  /** Where the field settings came from (shown in the import preview). */
+  fieldSource?: string
   display: OverlayDisplay
   /** Time range shown on the time bar; records outside are kept but not drawn. */
   timeRange?: OverlayTimeSpan
@@ -81,8 +105,6 @@ export type OverlayRecord = {
   time?: OverlayTimeSpan
 }
 
-export type OverlayView = 'both' | 'only' | 'hidden'
-export type OverlayAIMode = 'both' | 'only' | 'none'
 
 /** Time bar cursor. `year` is astronomical; month/day are optional and 1-based. */
 export type OverlayCursor = { year: number; month?: number; day?: number }
@@ -90,15 +112,29 @@ export type OverlayCursor = { year: number; month?: number; day?: number }
 /** A record whose full fields go to the AI. */
 export type OverlayPick = { layerId: string; key: string; label: string; props: Record<string, unknown> }
 
+/**
+ * Global overlay settings. The real map itself is treated as one more layer ("base"),
+ * with the same two independent switches as every overlay: shown on the map, sent to the AI.
+ */
 export type OverlayPrefs = {
-  view: OverlayView
-  ai: OverlayAIMode
+  /** Master switch: draw overlays at all. */
+  showAll: boolean
+  /** Master switch: send overlays to the AI at all. */
+  aiAll: boolean
+  /** Base map tiles and POI points shown. */
+  baseShow: boolean
+  /** The real-map scene block sent to the AI. */
+  baseAI: boolean
+  /** Switches a newly added overlay starts with. */
+  defaultShow: boolean
+  defaultAI: boolean
   cursor?: OverlayCursor
-  nearestMax: number
   picks: OverlayPick[]
 }
 
-export const DEFAULT_OVERLAY_PREFS: OverlayPrefs = { view: 'both', ai: 'both', nearestMax: 5, picks: [] }
+export const DEFAULT_OVERLAY_PREFS: OverlayPrefs = {
+  showAll: true, aiAll: true, baseShow: true, baseAI: true, defaultShow: true, defaultAI: true, picks: [],
+}
 
 export const DEFAULT_OVERLAY_DISPLAY: OverlayDisplay = {
   mode: 'heat',
@@ -110,9 +146,11 @@ export const DEFAULT_OVERLAY_DISPLAY: OverlayDisplay = {
 
 export function normalizeOverlayPrefs(value: unknown): OverlayPrefs {
   if (!value || typeof value !== 'object') return { ...DEFAULT_OVERLAY_PREFS, picks: [] }
-  const raw = value as Partial<OverlayPrefs>
-  const view: OverlayView = raw.view === 'only' || raw.view === 'hidden' ? raw.view : 'both'
-  const ai: OverlayAIMode = raw.ai === 'only' || raw.ai === 'none' ? raw.ai : 'both'
+  const raw = value as Partial<OverlayPrefs> & { view?: unknown; ai?: unknown }
+  // 0.12.0 stored three-way modes; map them onto the independent switches.
+  const legacyView = raw.view === 'only' || raw.view === 'hidden' || raw.view === 'both' ? raw.view : undefined
+  const legacyAI = raw.ai === 'only' || raw.ai === 'none' || raw.ai === 'both' ? raw.ai : undefined
+  const flag = (input: unknown, fallback: boolean) => (typeof input === 'boolean' ? input : fallback)
   const cursor = raw.cursor && Number.isInteger(raw.cursor.year)
     ? {
         year: raw.cursor.year,
@@ -120,14 +158,21 @@ export function normalizeOverlayPrefs(value: unknown): OverlayPrefs {
         ...(Number.isInteger(raw.cursor.day) && raw.cursor.day! >= 1 && raw.cursor.day! <= 31 ? { day: raw.cursor.day } : {}),
       }
     : undefined
-  const nearestMax = typeof raw.nearestMax === 'number' && Number.isFinite(raw.nearestMax)
-    ? Math.min(20, Math.max(0, Math.round(raw.nearestMax))) : DEFAULT_OVERLAY_PREFS.nearestMax
   const picks = Array.isArray(raw.picks)
     ? raw.picks.filter((pick): pick is OverlayPick =>
         !!pick && typeof pick.layerId === 'string' && typeof pick.key === 'string' && !!pick.props && typeof pick.props === 'object')
         .map((pick) => ({ ...pick, label: typeof pick.label === 'string' ? pick.label : pick.key }))
     : []
-  return { view, ai, ...(cursor ? { cursor } : {}), nearestMax, picks }
+  return {
+    showAll: flag(raw.showAll, legacyView !== 'hidden'),
+    aiAll: flag(raw.aiAll, legacyAI !== 'none'),
+    baseShow: flag(raw.baseShow, legacyView !== 'only'),
+    baseAI: flag(raw.baseAI, legacyAI !== 'only'),
+    defaultShow: flag(raw.defaultShow, true),
+    defaultAI: flag(raw.defaultAI, true),
+    ...(cursor ? { cursor } : {}),
+    picks,
+  }
 }
 
 export function overlayNoteKey(layer: OverlaySpec, record: Pick<OverlayRecord, 'key' | 'row'>): string {

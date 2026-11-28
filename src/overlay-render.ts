@@ -7,7 +7,7 @@ import type { Feature, FeatureCollection } from 'geojson'
 import type { ExpressionSpecification, GeoJSONSource, Map as MapLibreMap, PointLike } from 'maplibre-gl'
 import { colorFor } from './layer-import'
 import { isEmptyValue } from './overlay-detect'
-import type { OverlayRecord, OverlaySpec, OverlayView } from './overlay-types'
+import type { OverlayRecord, OverlaySpec } from './overlay-types'
 
 const PREFIX = 'tm-ov-'
 const POINT_FILTER: ExpressionSpecification = ['==', ['geometry-type'], 'Point']
@@ -65,7 +65,7 @@ function colorExpression(colors: Array<[string, string]>): ExpressionSpecificati
 
 export class OverlayRenderer {
   private hiddenBase = new Map<string, 'visible' | 'none'>()
-  private view: OverlayView = 'both'
+  private showOverlays = true
   private colors = new Map<string, Map<string, string>>()
   private styled = new Map<string, string>()
 
@@ -123,7 +123,7 @@ export class OverlayRenderer {
       this.ensureLayers(map, spec, colors, maxWeight)
       this.styled.set(spec.id, signature)
     }
-    this.setVisible(spec.id, visible && this.view !== 'hidden')
+    this.setVisible(spec.id, visible && this.showOverlays)
   }
 
   private ensureLayers(map: MapLibreMap, spec: OverlaySpec, colors: Array<[string, string]>, maxWeight: number): void {
@@ -198,23 +198,24 @@ export class OverlayRenderer {
   }
 
   /**
-   * View modes: `only` hides the base map and the POI layer (my marker, radius and
-   * route stay); `hidden` hides every overlay. Visibility hidden here is restored later.
+   * The real map is a layer too: `baseShow` false hides the base map style and the POI
+   * points (my marker, radius and route stay). `showAll` false hides every overlay.
+   * Visibility hidden here is restored when switched back.
    */
-  applyView(view: OverlayView, visibleIds: Set<string>, container?: HTMLElement): void {
-    this.view = view
+  applyView(options: { baseShow: boolean; showAll: boolean }, visibleIds: Set<string>, container?: HTMLElement): void {
+    this.showOverlays = options.showAll
     const map = this.map()
-    container?.classList.toggle('tm-ov-only', view === 'only')
+    container?.classList.toggle('tm-ov-only', !options.baseShow)
     if (!map) return
     for (const layer of map.getStyle().layers) {
       const overlay = overlayIdOfLayer(layer.id)
       if (overlay) {
-        map.setLayoutProperty(layer.id, 'visibility', view !== 'hidden' && visibleIds.has(overlay) ? 'visible' : 'none')
+        map.setLayoutProperty(layer.id, 'visibility', options.showAll && visibleIds.has(overlay) ? 'visible' : 'none')
         continue
       }
       const base = !layer.id.startsWith('tm-') || layer.id.startsWith('tm-poi')
       if (!base) continue
-      if (view === 'only') {
+      if (!options.baseShow) {
         if (!this.hiddenBase.has(layer.id)) {
           this.hiddenBase.set(layer.id, (map.getLayoutProperty(layer.id, 'visibility') as 'visible' | 'none' | undefined) ?? 'visible')
         }
@@ -223,7 +224,7 @@ export class OverlayRenderer {
         map.setLayoutProperty(layer.id, 'visibility', this.hiddenBase.get(layer.id)!)
       }
     }
-    if (view !== 'only') this.hiddenBase.clear()
+    if (options.baseShow) this.hiddenBase.clear()
   }
 
   /** Overlay record under a click, if any. */

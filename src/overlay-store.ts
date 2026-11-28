@@ -15,9 +15,11 @@ import { globalNoteEntries, setGlobalNote } from './notes-store'
 import { overlayNotePrefix, type OverlaySpec } from './overlay-types'
 
 const DB_NAME = 'tavern-map-overlay'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const SPEC_STORE = 'overlays'
 const FILE_STORE = 'files'
+/** Field settings remembered per set of columns (key: columnSignature). */
+const TEMPLATE_STORE = 'templates'
 export const OVERLAY_DATA_FILE = 'overlay.json'
 const PERSONAL_FILE = 'personal.json'
 const FILE_DIR = 'tavern-map-files/'
@@ -32,6 +34,7 @@ function openDatabase(): Promise<IDBDatabase> {
         const db = request.result
         if (!db.objectStoreNames.contains(SPEC_STORE)) db.createObjectStore(SPEC_STORE, { keyPath: 'id' })
         if (!db.objectStoreNames.contains(FILE_STORE)) db.createObjectStore(FILE_STORE)
+        if (!db.objectStoreNames.contains(TEMPLATE_STORE)) db.createObjectStore(TEMPLATE_STORE)
       }
       request.onsuccess = () => {
         const db = request.result
@@ -94,6 +97,20 @@ export async function deleteOverlay(id: string): Promise<void> {
   const transaction = db.transaction([SPEC_STORE, FILE_STORE], 'readwrite')
   transaction.objectStore(SPEC_STORE).delete(id)
   transaction.objectStore(FILE_STORE).delete(id)
+  await transactionDone(transaction)
+}
+
+export type FieldTemplate = Pick<OverlaySpec, 'fieldMeta' | 'titleColumns' | 'fields'>
+
+export async function getFieldTemplate(signature: string): Promise<FieldTemplate | undefined> {
+  const db = await openDatabase()
+  return requestResult(db.transaction(TEMPLATE_STORE).objectStore(TEMPLATE_STORE).get(signature) as IDBRequest<FieldTemplate | undefined>)
+}
+
+export async function saveFieldTemplate(signature: string, template: FieldTemplate): Promise<void> {
+  const db = await openDatabase()
+  const transaction = db.transaction(TEMPLATE_STORE, 'readwrite')
+  transaction.objectStore(TEMPLATE_STORE).put(template, signature)
   await transactionDone(transaction)
 }
 

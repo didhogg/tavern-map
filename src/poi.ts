@@ -5,6 +5,17 @@ import type { Place, RoutePoi } from './types'
 
 export type PoiGroup = 'food' | 'shopping' | 'culture' | 'nature' | 'transit' | 'service' | 'other'
 
+/** POI groups: name and colour, shared by the map points and the POI column. */
+export const POI_GROUPS: Array<{ id: PoiGroup; name: string; color: string }> = [
+  { id: 'food', name: '餐饮', color: '#e67e22' },
+  { id: 'shopping', name: '购物', color: '#8e44ad' },
+  { id: 'culture', name: '文化', color: '#c0392b' },
+  { id: 'nature', name: '自然', color: '#27ae60' },
+  { id: 'transit', name: '交通', color: '#2f80ed' },
+  { id: 'service', name: '服务', color: '#7f8c8d' },
+  { id: 'other', name: '其他', color: '#34495e' },
+]
+
 export type Poi = Place & {
   group: PoiGroup
   tags?: Record<string, string>

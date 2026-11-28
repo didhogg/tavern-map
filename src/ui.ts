@@ -1,5 +1,6 @@
 import type { Feature, FeatureCollection, LineString, Point, Polygon } from 'geojson'
 import {
+  type ExpressionSpecification,
   type GeoJSONSource,
   Map as MapLibreMap,
   type MapMouseEvent,
@@ -8,11 +9,12 @@ import {
 } from 'maplibre-gl'
 import { cacheGet, cachePut, wikiCacheKey, wikiFullCacheKey } from './cache'
 import { buildContext, estimateTokens, realPartAutomatic } from './context'
-import { composeRealContext } from './overlay-context'
+import { overlayOnlyBlock } from './overlay-context'
 import { OverlayController } from './overlay-ui'
-import type { OverlayAIMode } from './overlay-types'
+import type { OverlayPrefs } from './overlay-types'
 import { buildLayerContext, buildMapContexts } from './layer-context'
 import { LayerMapUI } from './layer-map'
+import { renderCategoryList } from './category-list'
 import { LayerWindowController, MAP_WINDOW_STORAGE_KEY } from './layer-window'
 import { nearbyPlacesInRange, realLinks, realNote, realPartState, realSource, realWiki, setRealPart } from './real-places'
 import { currentRouteLeg, editableRoute, itineraryLegPois, LEG_MODES, legPath, pathLength, planPath, stopPoint } from './real-itinerary'
@@ -26,6 +28,7 @@ import {
   fetchPois,
   fetchRoutePois,
   filterPoisAlongRoute,
+  POI_GROUPS,
   type Poi,
 } from './poi'
 import { syncPrompt, clearPrompt } from './prompt'
@@ -147,12 +150,25 @@ const PANEL_HTML = `
     </div>
   </header>
   <div class="tm-workspace">
-  <aside class="tm-real-side" id="tm-real-filters">
-    <button id="tm-poi-toggle" class="tm-poi-toggle active" type="button" aria-pressed="true">POI 图层</button>
-    <div id="tm-poi-filters" class="tm-real-filters"></div>
+  <aside class="tm-real-side tml-left" id="tm-real-filters">
+    <div class="tml-side-heading">
+      <span>POI 图层</span>
+      <span id="tm-poi-count" class="tml-side-count">0</span>
+      <button type="button" class="tm-side-close" data-action="real-filters-close" title="收回左栏" aria-label="收回左栏">×</button>
+    </div>
+    <div class="tml-filter">
+      <input id="tm-poi-filter" type="search" placeholder="筛选分类…" autocomplete="off" aria-label="筛选 POI 分类">
+    </div>
+    <div id="tm-poi-filters" class="tml-categories"></div>
+    <div class="tml-side-actions">
+      <button type="button" class="tml-mini" data-action="poi-show-all">全显</button>
+      <button type="button" class="tml-mini" data-action="poi-hide-all">全隐</button>
+      <button id="tm-poi-toggle" class="tml-mini tm-poi-toggle active" type="button" aria-pressed="true">POI 点开</button>
+    </div>
   </aside>
   <div class="tm-map-shell">
     <div id="tm-canvas" class="tm-canvas"></div>
+    <div class="tm-dock-top" id="tm-dock-top">
     <div class="tm-search">
       <svg class="tm-search-icon" viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="10.5" cy="10.5" r="6.5"></circle>
@@ -161,11 +177,16 @@ const PANEL_HTML = `
       <input id="tm-search-input" type="search" placeholder="搜索国家、城市、地点…" autocomplete="off" spellcheck="false" aria-label="搜索地点">
       <div id="tm-search-results" class="tm-search-results" role="listbox" hidden></div>
     </div>
-    <button type="button" class="tm-filter-toggle" data-action="real-filters" aria-controls="tm-real-filters" aria-expanded="false">筛选</button>
-    <button type="button" class="tm-map-route" data-action="real-itinerary" aria-controls="tm-route-shelf" aria-expanded="false">行程 <span id="tm-route-count" class="tm-badge">0</span></button>
+    <div class="tm-dock-buttons" id="tm-dock-buttons">
+      <button type="button" class="tm-dock-button tm-filter-toggle" data-action="real-filters" aria-controls="tm-real-filters" aria-expanded="false">筛选</button>
+      <button type="button" class="tm-dock-button tm-map-route" data-action="real-itinerary" aria-controls="tm-route-shelf" aria-expanded="false">行程 <span id="tm-route-count" class="tm-badge">0</span></button>
+    </div>
+    </div>
     <canvas id="tm-route-band" class="tm-route-band" aria-hidden="true" hidden></canvas>
-    <div id="tm-route-shelf" class="tml-route-shelf tm-route-shelf" role="region" aria-label="行程" hidden></div>
-    <div id="tm-map-tool" class="tm-map-tool" hidden></div>
+    <div class="tm-dock-bottom" id="tm-dock-bottom">
+      <div id="tm-map-tool" class="tm-map-tool" hidden></div>
+      <div id="tm-route-shelf" class="tml-route-shelf tm-route-shelf" role="region" aria-label="行程" hidden></div>
+    </div>
     <button type="button" id="tm-route-width" class="tm-route-width" aria-label="拖动调整沿途 POI 范围" title="拖动调整沿途 POI 范围" hidden>↔</button>
     <button id="tm-recenter" class="tm-recenter" type="button" title="回到人物位置" aria-label="回到人物位置">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -297,13 +318,20 @@ const SETTINGS_HTML = `
           <label><input type="checkbox" id="tm-set-layer-context"> 图层地图上下文</label>
         </div>
       </div>
-      <label class="tm-row">现实地图叠加层给 AI
-        <select id="tm-set-overlay-ai">
-          <option value="both">叠加+现实</option>
-          <option value="only">只给叠加层</option>
-          <option value="none">不给叠加层</option>
-        </select>
-      </label>
+      <div class="tm-row tm-row-stack" id="tm-set-overlay">现实地图叠加层
+        <div class="tm-context-options">
+          <label><input type="checkbox" data-tm-overlay="showAll"> 显示叠加层（总开关）</label>
+          <label><input type="checkbox" data-tm-overlay="aiAll"> 叠加层发给 AI（总开关）</label>
+        </div>
+        <div class="tm-context-options">基础现实数据：
+          <label><input type="checkbox" data-tm-overlay="baseShow"> 地图上显示</label>
+          <label><input type="checkbox" data-tm-overlay="baseAI"> 发给 AI</label>
+        </div>
+        <div class="tm-context-options">新叠加层默认：
+          <label><input type="checkbox" data-tm-overlay="defaultShow"> 地图上显示</label>
+          <label><input type="checkbox" data-tm-overlay="defaultAI"> 发给 AI</label>
+        </div>
+      </div>
       <div class="tm-row tm-row-stack">Wiki 搜索语言（可多选）
         <div class="tm-lang-options">
           <label><input type="checkbox" data-tm-lang value="en"> English</label>
@@ -489,7 +517,8 @@ export class MapUI {
   private readonly offs: Array<() => void> = []
   private layerUI: LayerMapUI | null = null
   private overlay: OverlayController | null = null
-  private overlayAiEl: HTMLSelectElement | null = null
+  private overlayEls: HTMLInputElement[] = []
+  private overlayDetail: HTMLElement | null = null
   private windowController: LayerWindowController
   private mapTool: 'browse' | 'move' | 'stop' | 'draw' = 'browse'
   private routeSelection = 0
@@ -686,7 +715,7 @@ export class MapUI {
     this.enabledEl = document.getElementById('tm-set-enabled') as HTMLInputElement
     this.realContextEl = document.getElementById('tm-set-real-context') as HTMLInputElement
     this.layerContextEl = document.getElementById('tm-set-layer-context') as HTMLInputElement
-    this.overlayAiEl = document.getElementById('tm-set-overlay-ai') as HTMLSelectElement | null
+    this.overlayEls = Array.from(document.querySelectorAll<HTMLInputElement>('#tm-settings [data-tm-overlay]'))
     this.langEls = Array.from(document.querySelectorAll<HTMLInputElement>('#tm-settings [data-tm-lang]'))
     this.radiusEl = document.getElementById('tm-set-radius') as HTMLInputElement
     this.nearbyEl = document.getElementById('tm-set-nearby') as HTMLInputElement
@@ -713,6 +742,7 @@ export class MapUI {
     this.searchResultsEl.addEventListener('click', (event) => this.onSearchResultClick(event))
     this.radiusInputEl.addEventListener('input', () => this.onRadiusInput())
     this.poiToggleEl.addEventListener('click', () => this.togglePoiLayer())
+    this.panelEl.querySelector('#tm-poi-filter')?.addEventListener('input', () => this.renderPoiFilters())
     this.wikiNoteEl.addEventListener('input', () => this.onWikiNoteInput())
     this.wikiNoteEl.addEventListener('change', () => this.flushNoteSave())
     this.placeNoteEl.addEventListener('input', () => this.onPlaceNoteInput())
@@ -745,12 +775,15 @@ export class MapUI {
     this.settingsBound = true
 
     this.enabledEl.addEventListener('change', () => this.readSettings())
-    this.overlayAiEl?.addEventListener('change', () => {
-      const ai = this.overlayAiEl!.value as OverlayAIMode
-      this.settings = { ...this.settings, overlay: { ...this.settings.overlay, ai } }
-      saveSettings(this.ctx, this.settings)
-      this.sync()
-    })
+    for (const input of this.overlayEls) {
+      input.addEventListener('change', () => {
+        const key = input.dataset.tmOverlay as keyof OverlayPrefs
+        this.settings = { ...this.settings, overlay: { ...this.settings.overlay, [key]: input.checked } }
+        saveSettings(this.ctx, this.settings)
+        this.overlay?.prefsChanged()
+        this.sync()
+      })
+    }
     this.realContextEl.addEventListener('change', () => {
       if (this.realContextEl.checked) this.layerContextEl.checked = false
       this.readSettings()
@@ -847,9 +880,21 @@ export class MapUI {
       this.preview()
       return
     }
-    if (action === 'real-filters') {
-      const open = this.panelEl.classList.toggle('tm-filters-open')
+    if (action === 'real-filters' || action === 'real-filters-close') {
+      // Narrow window: the POI column slides in from the left. Wide window: it is a
+      // column that can be put away and brought back.
+      const compact = this.panelEl.classList.contains('tml-compact')
+      const open = action === 'real-filters'
+      if (compact) this.panelEl.classList.toggle('tm-filters-open', open)
+      else this.panelEl.classList.toggle('tm-side-closed', !open)
       this.panelEl.querySelector('[data-action=real-filters]')?.setAttribute('aria-expanded', String(open))
+      window.setTimeout(() => this.map?.resize(), 0)
+      return
+    }
+    if (action === 'poi-show-all' || action === 'poi-hide-all') {
+      if (action === 'poi-show-all') this.hiddenPoiCategories.clear()
+      else for (const poi of this.pois) this.hiddenPoiCategories.add(poi.category ?? '其他')
+      this.afterPoiFilter()
       return
     }
     if (action === 'wiki-attach') {
@@ -905,6 +950,7 @@ export class MapUI {
     if (tab === 'nearby' || tab === 'wiki' || tab === 'saved') {
       this.closeWiki(false)
       if (this.currentPlace) this.closePlace()
+      this.overlay?.closeCard()
       this.tab = tab
       this.state.lastTab = tab
       this.drawActiveRoute()
@@ -1178,24 +1224,51 @@ export class MapUI {
 
   private ensureOverlay(): void {
     if (this.overlay) return
+    const query = <T extends HTMLElement>(selector: string) => this.panelEl?.querySelector<T>(selector) ?? null
     this.overlay = new OverlayController({
       map: () => (this.mapStyleReady ? this.map : null),
-      shell: () => this.panelEl?.querySelector<HTMLElement>('.tm-map-shell') ?? null,
+      shell: () => query('.tm-map-shell'),
+      dockTop: () => query('#tm-dock-top'),
+      dockButtons: () => query('#tm-dock-buttons'),
       position: () => (this.state.positionCleared ? null : { lat: this.state.center.lat, lng: this.state.center.lng }),
       radiusM: () => this.settings.radiusM,
+      corridorM: () => this.settings.routePoiRadiusM,
+      limits: () => ({ nearbyMax: this.settings.maxNearby, routeMax: this.settings.realRouteMax }),
       prefs: () => this.settings.overlay,
-      savePrefs: (next) => {
-        this.settings = { ...this.settings, overlay: next }
-        saveSettings(this.ctx, this.settings)
-        if (this.overlayAiEl) this.overlayAiEl.value = next.ai
+      savePrefs: (next) => this.saveOverlayPrefs(next),
+      changed: () => {
+        this.sync()
+        if (this.tab === 'nearby' && !this.overlayDetail && !this.currentPlace) this.renderList()
       },
-      changed: () => this.sync(),
       toast: (text) => this.toast(text),
       flyTo: (lng, lat) => this.map?.flyTo({ center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15) }),
+      openDetail: (element) => {
+        this.overlayDetail = element
+        this.currentPlace = null
+        this.placeEl.hidden = true
+        this.renderList()
+      },
+      closeDetail: (element) => {
+        if (this.overlayDetail !== element) return
+        this.overlayDetail = null
+        this.renderList()
+      },
+      routeShelfOpen: () => this.routeShelfOpen,
+      closeRouteShelf: () => {
+        if (!this.routeShelfOpen) return
+        this.toggleRealRouteShelf()
+      },
     })
     this.overlay.mount()
     void this.overlay.start()
   }
+
+  private saveOverlayPrefs(next: OverlayPrefs): void {
+    this.settings = { ...this.settings, overlay: next }
+    saveSettings(this.ctx, this.settings)
+    this.writeOverlaySettingsToForm()
+  }
+
 
   private drawRadius(): void {
     const map = this.map
@@ -1308,20 +1381,9 @@ export class MapUI {
           'circle-color': [
             'match',
             ['get', 'group'],
-            'food',
-            '#e67e22',
-            'shopping',
-            '#8e44ad',
-            'culture',
-            '#c0392b',
-            'nature',
-            '#27ae60',
-            'transit',
-            '#2f80ed',
-            'service',
-            '#7f8c8d',
-            '#34495e',
-          ],
+            ...POI_GROUPS.filter((group) => group.id !== 'other').flatMap((group) => [group.id, group.color]),
+            POI_GROUPS.find((group) => group.id === 'other')!.color,
+          ] as unknown as ExpressionSpecification,
           'circle-radius': 6,
           'circle-stroke-color': '#ffffff',
           'circle-stroke-width': 1.5,
@@ -1403,6 +1465,7 @@ export class MapUI {
     this.poiToggleEl.classList.toggle('active', this.settings.showPois)
     this.poiToggleEl.classList.toggle('loading', this.loadingPois)
     this.poiToggleEl.setAttribute('aria-pressed', String(this.settings.showPois))
+    this.poiToggleEl.textContent = this.settings.showPois ? 'POI 点开' : 'POI 点关'
   }
 
   private handlePoiMapClick(event: MapMouseEvent): boolean {
@@ -1652,13 +1715,18 @@ export class MapUI {
     return buildMapContexts(real, layer, this.settings)
   }
 
-  /** The real-map block, combined with overlays according to the overlay AI mode. */
+  /**
+   * The real-map block with overlay lines in place (nearby, each itinerary leg, picked
+   * records). When the real map itself is switched off for the AI, only the position and
+   * the overlay lines are sent.
+   */
   private realContextWithOverlays(): string {
-    const mode = this.settings.overlay.ai
-    const overlay = this.overlay && mode !== 'none' ? this.overlay.contextText() : ''
-    const real = mode === 'only' && overlay ? '' : buildContext(this.state, this.settings, this.nearbyVisible(), this.hiddenPoiCategories)
-    const position = this.state.positionCleared ? null : { lat: this.state.center.lat, lng: this.state.center.lng }
-    return composeRealContext(mode, real, overlay, position)
+    const parts = this.overlay?.contextParts()
+    if (this.overlay && !this.overlay.baseAI()) {
+      const position = this.state.positionCleared ? null : { lat: this.state.center.lat, lng: this.state.center.lng }
+      return overlayOnlyBlock(position, [...(parts?.nearby ?? []), ...(parts?.tail ?? [])])
+    }
+    return buildContext(this.state, this.settings, this.nearbyVisible(), this.hiddenPoiCategories, parts)
   }
 
   private sync(): void {
@@ -1721,23 +1789,44 @@ export class MapUI {
       .slice(0, this.settings.maxNearby)
   }
 
+  /** The POI column: the layer map's grouped category list, grouped by POI_GROUPS. */
   private renderPoiFilters(): void {
-    const root = this.panelEl.querySelector('#tm-poi-filters')!
+    const root = this.panelEl.querySelector<HTMLElement>('#tm-poi-filters')!
     if (root.contains(document.activeElement)) return
-    const categories = new Set(this.pois.map((poi) => poi.category ?? '其他'))
-    const sorted = [...categories].sort((a, b) => a.localeCompare(b))
-    root.replaceChildren(...sorted.map((category) => this.realCheck(
-      category,
-      !this.hiddenPoiCategories.has(category),
-      (checked) => {
-        if (checked) this.hiddenPoiCategories.delete(category)
+    const byCategory = new Map<string, { group: string; count: number }>()
+    for (const poi of this.pois) {
+      const category = poi.category ?? '其他'
+      const entry = byCategory.get(category) ?? { group: poi.group, count: 0 }
+      entry.count += 1
+      byCategory.set(category, entry)
+    }
+    const query = this.panelEl.querySelector<HTMLInputElement>('#tm-poi-filter')?.value.trim().toLowerCase() ?? ''
+    renderCategoryList(root, {
+      groups: POI_GROUPS.map((group) => ({
+        name: group.name,
+        categories: [...byCategory].filter(([, entry]) => entry.group === group.id)
+          .sort((a, b) => a[0].localeCompare(b[0]))
+          .map(([category, entry]) => ({ id: category, name: category, color: group.color, count: entry.count })),
+      })).filter((group) => group.categories.length),
+      hidden: this.hiddenPoiCategories,
+      query,
+      emptyText: '附近还没有地点。移动“我”或调整范围后再看。',
+      noMatchText: '没有匹配的分类。',
+      onToggle: (category, shown) => {
+        if (shown) this.hiddenPoiCategories.delete(category)
         else this.hiddenPoiCategories.add(category)
-        this.updatePoiSource()
-        this.render()
-        this.drawActiveRoute()
-        this.sync()
+        this.afterPoiFilter()
       },
-    )))
+    })
+    const count = this.panelEl.querySelector('#tm-poi-count')
+    if (count) count.textContent = `${[...byCategory.keys()].filter((category) => !this.hiddenPoiCategories.has(category)).length}/${byCategory.size}`
+  }
+
+  private afterPoiFilter(): void {
+    this.updatePoiSource()
+    this.render()
+    this.drawActiveRoute()
+    this.sync()
   }
 
   private bindInspectorResize(): void {
@@ -1986,6 +2075,10 @@ export class MapUI {
 
   private renderList(): void {
     if (!this.wikiEl.hidden) return
+    if (this.overlayDetail) {
+      if (this.overlayDetail.parentElement !== this.listEl || this.listEl.childElementCount !== 1) this.listEl.replaceChildren(this.overlayDetail)
+      return
+    }
     if (this.currentPlace) {
       this.placeEl.classList.add('tm-place-inline')
       this.placeEl.hidden = false
@@ -2010,6 +2103,11 @@ export class MapUI {
     this.listEl.replaceChildren()
     if (this.tab === 'nearby') {
       const places = this.nearbyVisible()
+      const overlaySections = this.overlay?.nearbySections() ?? []
+      if (places.length === 0 && overlaySections.length) {
+        this.listEl.append(...overlaySections)
+        return
+      }
       if (places.length === 0) {
         if (this.loadingNearby || this.loadingPois) {
           this.listEl.append(this.skeleton(), this.skeleton(), this.skeleton())
@@ -2021,6 +2119,7 @@ export class MapUI {
       for (const place of places) {
         this.listEl.append(this.nearbyItem(place))
       }
+      this.listEl.append(...overlaySections)
       return
     }
 
@@ -2270,6 +2369,7 @@ export class MapUI {
   }
 
   private openPlace(place: Place): void {
+    this.overlay?.closeCard()
     this.closeWiki(false)
     this.currentPlace = place
     this.state.viewedPlace = place
@@ -3397,6 +3497,7 @@ export class MapUI {
     const savedBodyScroll = shelf.querySelector('.tml-route-body')?.scrollTop ?? 0
     shelf.hidden = !this.routeShelfOpen && !plan
     trigger.setAttribute('aria-expanded', String(this.routeShelfOpen))
+    this.overlay?.routeShelfChanged()
     if (shelf.hidden) return
     const head = document.createElement('header')
     head.className = 'tml-route-head'
@@ -4836,12 +4937,19 @@ export class MapUI {
     }
   }
 
+  private writeOverlaySettingsToForm(): void {
+    for (const input of this.overlayEls) {
+      const value = this.settings.overlay[input.dataset.tmOverlay as keyof OverlayPrefs]
+      input.checked = value === true
+    }
+  }
+
   private writeSettingsToForm(): void {
     if (!this.enabledEl) return
     this.enabledEl.checked = this.settings.enabled
     this.realContextEl.checked = this.settings.realMapContext
     this.layerContextEl.checked = this.settings.layerMapContext
-    if (this.overlayAiEl) this.overlayAiEl.value = this.settings.overlay.ai
+    this.writeOverlaySettingsToForm()
     for (const input of this.langEls) input.checked = this.settings.wikiLangs.includes(input.value)
     for (const input of document.querySelectorAll<HTMLInputElement>('#tm-settings .tm-wiki-setting input')) {
       input.checked = input.value === (input.name === 'tavern-map-wiki-language'

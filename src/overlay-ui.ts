@@ -1,25 +1,38 @@
 /**
- * Real-map overlay controller: the overlay panel, the time bar (shown only while a
- * visible layer has time), the record card and the AI block. Data work is delegated to
- * overlay-read / overlay-sources / overlay-loader / overlay-query / overlay-context.
+ * Real-map overlay controller: the overlay panel (the real map is the first row, every
+ * overlay has two independent switches), the time bar (shown only while a visible layer
+ * has time), record details in the right-hand inspector, and the overlay lines for the AI
+ * block. Data work is delegated to overlay-read / -sources / -loader / -query / -context.
  */
 import type { Map as MapLibreMap, MapMouseEvent } from 'maplibre-gl'
 import { download } from './layer-backup-ui'
+import { readZip } from './layer-zip'
 import { globalNote, setGlobalNote } from './notes-store'
-import { buildOverlayContext, type OverlayLayerContext } from './overlay-context'
-import { esc, fileFieldsDialog, onlineDialog, tableDialog } from './overlay-dialogs'
+import { formatDistance } from './geo'
+import {
+  overlayLegLines,
+  overlayNearbyLines,
+  overlayPickLines,
+  type OverlayLayerContext,
+  type OverlayLimits,
+} from './overlay-context'
+import { esc, fileFieldsDialog, newOverlayId, onlineDialog, tableDialog, type FieldPreset } from './overlay-dialogs'
+import { columnSignature, DESCRIPTION_READERS, displayValue, recordTitle, shownFields } from './overlay-fields'
 import { OverlayTileLoader, type LoaderStatus } from './overlay-loader'
-import { recordLabel, recordsInWindow, type LatLng } from './overlay-query'
+import { pointsWithin, recordsInWindow, type LatLng } from './overlay-query'
 import { overlayFileType, readOverlayFile, tableRecords, type ParsedTable } from './overlay-read'
 import { OverlayRenderer } from './overlay-render'
 import { onlineAdapter, SOURCE_KINDS, type NearbyResult } from './overlay-sources'
 import {
   deleteOverlay,
   exportOverlay,
+  getFieldTemplate,
   getOverlayFile,
+  isOverlayBackup,
   listOverlays,
   readOverlayBackup,
   restoreOverlayNotes,
+  saveFieldTemplate,
   saveOverlay,
   saveOverlays,
 } from './overlay-store'
@@ -30,7 +43,9 @@ import {
   cursorSpan,
   daysInMonth,
   defaultCursor,
+  isoOfDecimal,
   overlaps,
+  parseTimeValue,
   spanLabel,
   unionRange,
   unitCount,
@@ -39,29 +54,49 @@ import {
 } from './overlay-time'
 import {
   overlayNoteKey,
-  type OverlayAIMode,
   type OverlayCursor,
   type OverlayDisplayMode,
   type OverlayPrefs,
   type OverlayRecord,
   type OverlaySpec,
   type OverlayTimeSpan,
-  type OverlayView,
 } from './overlay-types'
-import { newOverlayId } from './overlay-dialogs'
+import type { RealRouteDraft } from './types'
+import { legPath } from './real-itinerary'
 
 export type OverlayHost = {
   map(): MapLibreMap | null
-  /** The element the overlay button, time bar and dialogs live in (the map shell). */
+  /** The map area (time bar lives at its bottom). */
   shell(): HTMLElement | null
+  /** Top floating area: buttons row plus whichever panel is open. */
+  dockTop(): HTMLElement | null
+  /** The buttons row in the top floating area. */
+  dockButtons(): HTMLElement | null
   position(): LatLng | null
   radiusM(): number
+  /** Itinerary corridor width (metres). */
+  corridorM(): number
+  /** The real map's nearby / per-leg limits, used when a layer sets none. */
+  limits(): OverlayLimits
   prefs(): OverlayPrefs
   savePrefs(next: OverlayPrefs): void
-  /** Something that feeds the AI block changed. */
+  /** Something that feeds the AI block or the nearby list changed. */
   changed(): void
   toast(text: string): void
   flyTo(lng: number, lat: number): void
+  /** Show an element in the right-hand inspector, like place details. */
+  openDetail(element: HTMLElement): void
+  closeDetail(element: HTMLElement): void
+  /** The itinerary shelf uses the bottom floating area. */
+  routeShelfOpen(): boolean
+  closeRouteShelf(): void
+}
+
+/** Overlay parts of the AI block, placed by the real-map context builder. */
+export type OverlayContextParts = {
+  nearby: string[]
+  leg: (plan: RealRouteDraft, index: number) => string[]
+  tail: string[]
 }
 
 type TimeState = {
@@ -76,8 +111,38 @@ type TimeState = {
 
 type Detail = { layerId: string; record: OverlayRecord; full?: Record<string, unknown>; loading?: boolean; error?: string }
 
-const VIEW_LABELS: Array<[OverlayView, string]> = [['both', '现实+叠加'], ['only', '只看叠加层'], ['hidden', '隐藏叠加层']]
-const AI_LABELS: Array<[OverlayAIMode, string]> = [['both', '叠加+现实'], ['only', '只给叠加层'], ['none', '不给叠加层']]
+const EXPANDED_KEY = 'tavern-map:overlay-expanded'
+
+function loadExpanded(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? '[]') as unknown
+    return new Set(Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function saveExpanded(ids: Set<string>): void {
+  try {
+    localStorage.setItem(EXPANDED_KEY, JSON.stringify([...ids]))
+  } catch {
+    // Remembering which rows are open is a convenience only.
+  }
+}
+
+/** Range inputs as whole units (end shown inclusive). */
+function rangeText(range: OverlayTimeSpan): [string, string] {
+  const unit = unitForRange(range)
+  const iso = (value: number) => isoOfDecimal(value)?.slice(0, unit === 'year' ? 4 : unit === 'month' ? 7 : 10) ?? ''
+  return [iso(range.start), iso(Math.max(range.start, range.end - 1e-6))]
+}
+
+function parseRange(start: string, end: string): OverlayTimeSpan | undefined {
+  const a = parseTimeValue(start.trim())
+  const b = parseTimeValue(end.trim())
+  return a && b && b.end > a.start ? { start: a.start, end: b.end } : undefined
+}
+
 const MODE_LABELS: Array<[OverlayDisplayMode, string]> = [['point', '点'], ['heat', '热力'], ['shape', '线面']]
 
 export class OverlayController {
@@ -91,6 +156,7 @@ export class OverlayController {
   private nearbyAbort = new AbortController()
   private renderer: OverlayRenderer
   private button!: HTMLButtonElement
+  private timeChip!: HTMLButtonElement
   private panel!: HTMLElement
   private timeBar!: HTMLElement
   private card!: HTMLElement
@@ -99,9 +165,13 @@ export class OverlayController {
   private renaming: string | undefined
   private deleting: string | undefined
   private detail: Detail | undefined
+  private expanded = loadExpanded()
   private windowKey = ''
-  private timeOpen = false
+  /** The time bar gave the bottom area to something else (or the user folded it). */
+  private timeFolded = false
+  private panelFolded = false
   private dragId: string | undefined
+  private bottomObserver: ResizeObserver | undefined
   private started = false
 
   private readonly host: OverlayHost
@@ -115,11 +185,18 @@ export class OverlayController {
 
   mount(): void {
     const shell = this.host.shell()
-    if (!shell || this.button) return
+    const top = this.host.dockTop()
+    const buttons = this.host.dockButtons()
+    if (!shell || !top || !buttons || this.button) return
     this.button = document.createElement('button')
     this.button.type = 'button'
-    this.button.className = 'tm-ov-button'
+    this.button.className = 'tm-dock-button tm-ov-button'
     this.button.addEventListener('click', () => this.togglePanel())
+    this.timeChip = document.createElement('button')
+    this.timeChip.type = 'button'
+    this.timeChip.className = 'tm-dock-button tm-ov-time-chip'
+    this.timeChip.hidden = true
+    this.timeChip.addEventListener('click', () => this.unfoldTime())
     this.panel = document.createElement('section')
     this.panel.className = 'tm-ov-panel'
     this.panel.hidden = true
@@ -128,23 +205,31 @@ export class OverlayController {
     this.timeBar.className = 'tm-ov-time'
     this.timeBar.hidden = true
     this.card = document.createElement('section')
-    this.card.className = 'tm-ov-card'
-    this.card.hidden = true
+    this.card.className = 'tm-place tm-place-inline tm-ov-detail'
     this.fileInput = document.createElement('input')
     this.fileInput.type = 'file'
+    this.fileInput.multiple = true
     this.fileInput.accept = '.csv,.tsv,.txt,.geojson,.json,.zip'
     this.fileInput.hidden = true
     this.fileInput.addEventListener('change', () => {
-      const file = this.fileInput.files?.[0]
+      const files = [...(this.fileInput.files ?? [])]
       this.fileInput.value = ''
-      if (file) void this.importFile(file)
+      if (files.length) void this.importFiles(files)
     })
-    shell.append(this.button, this.panel, this.timeBar, this.fileInput)
-    // The record card uses the whole map window so long records stay readable on small maps.
-    ;((shell.closest('.tm-panel') as HTMLElement | null) ?? shell).append(this.card)
+    buttons.append(this.button, this.timeChip)
+    top.append(this.panel)
+    const bottom = shell.querySelector<HTMLElement>('.tm-dock-bottom')
+    ;(bottom ?? shell).append(this.timeBar)
+    // The top area never reaches into the bottom area: reserve whatever height it uses now.
+    if (bottom) {
+      this.bottomObserver = new ResizeObserver(() => {
+        shell.style.setProperty('--tm-dock-bottom-h', `${bottom.offsetHeight}px`)
+      })
+      this.bottomObserver.observe(bottom)
+    }
+    shell.append(this.fileInput)
     this.panel.addEventListener('click', (event) => void this.onPanelClick(event))
     this.panel.addEventListener('change', (event) => this.onPanelChange(event))
-    this.panel.addEventListener('input', (event) => this.onPanelInput(event))
     this.panel.addEventListener('keydown', (event) => this.onPanelKey(event))
     this.panel.addEventListener('dragstart', (event) => this.onDragStart(event))
     this.panel.addEventListener('dragover', (event) => event.preventDefault())
@@ -152,10 +237,7 @@ export class OverlayController {
     this.timeBar.addEventListener('change', (event) => this.onTimeChange(event))
     this.timeBar.addEventListener('input', (event) => this.onTimeInput(event))
     this.timeBar.addEventListener('click', (event) => {
-      if ((event.target as HTMLElement).closest('[data-ov-time-toggle]')) {
-        this.timeOpen = !this.timeOpen
-        this.renderTime()
-      }
+      if ((event.target as HTMLElement).closest('[data-ov-time-fold]')) this.foldTime()
     })
     this.card.addEventListener('click', (event) => this.onCardClick(event))
     this.card.addEventListener('input', (event) => this.onCardInput(event))
@@ -201,6 +283,7 @@ export class OverlayController {
     this.nearbyAbort.abort()
     if (this.nearbyTimer !== undefined) window.clearTimeout(this.nearbyTimer)
     for (const loader of this.loaders.values()) loader.disable()
+    this.bottomObserver?.disconnect()
   }
 
   // ── data ───────────────────────────────────────────────────────────────────
@@ -315,14 +398,15 @@ export class OverlayController {
   private draw(id: string): void {
     const spec = this.spec(id)
     if (!spec) return
-    this.renderer.render(spec, this.shownRecords(spec), spec.visible && this.prefs().view !== 'hidden')
+    this.renderer.render(spec, this.shownRecords(spec), spec.visible && this.prefs().showAll)
   }
 
   private drawAll(): void {
     this.windowKey = JSON.stringify(this.timeState()?.window ?? null)
     for (const spec of this.specs) this.draw(spec.id)
     this.renderer.order(this.specs.map((spec) => spec.id))
-    this.renderer.applyView(this.prefs().view, this.visibleIds(), this.host.map()?.getContainer())
+    const prefs = this.prefs()
+    this.renderer.applyView({ baseShow: prefs.baseShow, showAll: prefs.showAll }, this.visibleIds(), this.host.map()?.getContainer())
   }
 
   private refreshOnline(): void {
@@ -330,7 +414,7 @@ export class OverlayController {
     if (!map) return
     const bounds = map.getBounds()
     const box: [number, number, number, number] = [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()]
-    const showing = this.prefs().view !== 'hidden'
+    const showing = this.prefs().showAll
     for (const [id, loader] of this.loaders) {
       const spec = this.spec(id)
       if (spec?.visible && showing) {
@@ -349,13 +433,14 @@ export class OverlayController {
 
   // ── AI ─────────────────────────────────────────────────────────────────────
 
-  contextText(): string {
+  /** Overlay layers sent to the AI, with the records of the current time window. */
+  private aiLayers(): OverlayLayerContext[] {
     const prefs = this.prefs()
-    if (prefs.ai === 'none') return ''
+    if (!prefs.aiAll) return []
     const window = this.aiWindow()
     const center = this.host.position()
     const radiusM = this.host.radiusM()
-    const layers: OverlayLayerContext[] = this.specs.filter((spec) => spec.ai).map((spec) => {
+    return this.specs.filter((spec) => spec.ai).map((spec) => {
       const online = !!onlineAdapter(spec)
       return {
         spec,
@@ -364,26 +449,69 @@ export class OverlayController {
         ...(online && center ? { nearby: this.nearbyFor(spec, center, radiusM, window) } : {}),
       }
     })
-    const picks = prefs.picks.flatMap((pick) => {
+  }
+
+  /** Overlay lines for the AI block: nearby sections, per-leg sections, picked records. */
+  contextParts(): OverlayContextParts {
+    const prefs = this.prefs()
+    const layers = this.aiLayers()
+    const limits = this.host.limits()
+    const cursor = this.timeState()?.cursor ?? prefs.cursor
+    const timeLabel = cursor ? cursorLabel(cursor) : undefined
+    const picks = prefs.aiAll ? prefs.picks.flatMap((pick) => {
       const spec = this.spec(pick.layerId)
       if (!spec) return []
       const row = /^row:(\d+)$/.exec(pick.key)?.[1]
-      return [{ layer: spec.name, label: pick.label, props: pick.props, note: globalNote(overlayNoteKey(spec, { key: pick.key, row: row ? Number(row) : undefined })) }]
-    })
-    const hasTime = layers.some((layer) => layer.spec.fields.time)
-    const cursor = this.timeState()?.cursor ?? prefs.cursor
-    return buildOverlayContext({
-      timeLabel: hasTime && cursor ? cursorLabel(cursor) : undefined,
-      center,
-      radiusM,
-      nearestMax: prefs.nearestMax,
-      layers,
-      picks,
-    })
+      return [{ layer: spec, label: pick.label, props: pick.props, note: globalNote(overlayNoteKey(spec, { key: pick.key, row: row ? Number(row) : undefined })) }]
+    }) : []
+    return {
+      nearby: overlayNearbyLines(layers, this.host.position(), this.host.radiusM(), limits, timeLabel),
+      leg: (plan, index) => overlayLegLines(layers, legPath(plan, index), this.host.corridorM(), limits),
+      tail: overlayPickLines(picks),
+    }
   }
 
-  aiMode(): OverlayAIMode {
-    return this.prefs().ai
+  /** Is the real map itself sent to the AI (the "base" row)? */
+  baseAI(): boolean {
+    return this.prefs().baseAI
+  }
+
+  /** Sections for the inspector's "nearby" tab: one per shown layer, nearest first. */
+  nearbySections(): HTMLElement[] {
+    const prefs = this.prefs()
+    const center = this.host.position()
+    if (!prefs.showAll || !center) return []
+    const limits = this.host.limits()
+    const radiusM = this.host.radiusM()
+    const sections: HTMLElement[] = []
+    for (const spec of this.specs.filter((item) => item.visible)) {
+      const near = pointsWithin(this.shownRecords(spec), center, radiusM)
+      const online = !!onlineAdapter(spec)
+      const server = online ? this.nearby.get(spec.id)?.value : undefined
+      const total = server && typeof server === 'object' ? server.total : near.length
+      if (!total && !near.length) continue
+      const max = spec.display.nearbyMax ?? limits.nearbyMax
+      const section = document.createElement('section')
+      section.className = 'tm-ov-near'
+      const cursor = spec.fields.time ? this.timeState()?.cursor : undefined
+      section.innerHTML = `<div class="tm-ov-near-head"><span>${esc(spec.name)}${cursor ? `（${esc(cursorLabel(cursor))}）` : ''}</span><span>${total.toLocaleString()} 条</span></div>`
+      for (const { record, distance, direction } of near.slice(0, max)) {
+        const row = document.createElement('button')
+        row.type = 'button'
+        row.className = 'tm-ov-near-row'
+        row.dataset.ovLayer = spec.id
+        row.dataset.ovKey = record.key
+        row.innerHTML = `<span class="tm-ov-near-title">${esc(recordTitle(spec, record))}</span>
+          <span class="tm-ov-near-meta">${esc([...shownFields(spec, record.props, 'list').map(([label, value]) => `${label} ${value}`), `${formatDistance(distance)} · ${direction}`].join(' · '))}</span>`
+        row.addEventListener('click', () => {
+          if (record.geometry?.type === 'Point') this.host.flyTo(record.geometry.coordinates[0], record.geometry.coordinates[1])
+          this.showDetail({ layerId: spec.id, record })
+        })
+        section.append(row)
+      }
+      sections.push(section)
+    }
+    return sections
   }
 
   /** Service-side counts; fetched in the background, a moment after the inputs settle. */
@@ -424,13 +552,14 @@ export class OverlayController {
 
   private togglePanel(force?: boolean): void {
     this.panel.hidden = force === undefined ? !this.panel.hidden : !force
-    this.button.setAttribute('aria-expanded', String(!this.panel.hidden))
-    if (!this.panel.hidden) this.renderPanel()
+    if (!this.panel.hidden) this.panelFolded = false
+    this.renderPanel()
+    this.renderButton()
   }
 
   private renderButton(): void {
     if (!this.button) return
-    const shown = this.prefs().view === 'hidden' ? 0 : this.specs.filter((spec) => spec.visible).length
+    const shown = this.prefs().showAll ? this.specs.filter((spec) => spec.visible).length : 0
     this.button.innerHTML = `叠加层${shown ? ` <span class="tm-badge">${shown}</span>` : ''}`
     this.button.setAttribute('aria-expanded', String(!this.panel?.hidden))
   }
@@ -443,7 +572,7 @@ export class OverlayController {
       const located = records.filter((record) => record.geometry).length
       const parts = [`${records.length.toLocaleString()} 行`]
       if (spec.timeRange) parts.push(spanLabel(spec.timeRange))
-      if (spec.fields.time && spec.visible) parts.push(`当前 ${this.shownRecords(spec).filter((r) => r.geometry).length.toLocaleString()} 行`)
+      if (spec.fields.time) parts.push(`当前时间段 ${this.shownRecords(spec).filter((r) => r.geometry).length.toLocaleString()} 行`)
       if (located < records.length) parts.push(`${(records.length - located).toLocaleString()} 行缺坐标`)
       if (status) parts.push(status)
       return parts.join(' · ')
@@ -451,7 +580,7 @@ export class OverlayController {
     const label = SOURCE_KINDS[spec.source.kind]?.label ?? spec.source.kind
     const parts = [`在线 · ${label}`]
     if (spec.timeRange) parts.push(spanLabel(spec.timeRange))
-    parts.push(spec.visible ? status ?? '等待地图' : '已隐藏，不取数据')
+    parts.push(spec.visible ? status ?? '等待地图' : '地图上已关，不取数据')
     return parts.join(' · ')
   }
 
@@ -462,47 +591,73 @@ export class OverlayController {
     this.renderButton()
   }
 
+  /** A labelled on/off switch; off is greyed out. */
+  private switchButton(kind: 'show' | 'ai', on: boolean, id?: string, disabled = false): string {
+    const label = kind === 'show' ? '显示' : '给 AI'
+    return `<button type="button" class="tm-ov-switch${on ? ' on' : ''}" data-ov-switch="${kind}"${id ? ` data-ov-for="${esc(id)}"` : ''} aria-pressed="${on}"${disabled ? ' disabled' : ''} title="${kind === 'show' ? '在地图上显示' : '发给 AI'}">${label} ${on ? '✓' : '—'}</button>`
+  }
+
   private renderPanel(): void {
     if (!this.panel || this.panel.hidden) { this.renderButton(); return }
     const prefs = this.prefs()
-    const pills = <T extends string>(name: string, items: Array<[T, string]>, current: T) =>
-      items.map(([value, label]) => `<label class="tm-ov-pill"><input type="radio" name="${name}" value="${value}"${value === current ? ' checked' : ''}> ${label}</label>`).join('')
-    const rows = this.specs.map((spec) => {
+    const ordered = [...this.specs].reverse()
+    const rows = ordered.map((spec) => {
       const online = !!onlineAdapter(spec)
+      const open = this.expanded.has(spec.id)
       const menu = this.menuFor === spec.id
-      const legend = menu ? this.renderer.legend(spec.id) : []
-      return `<li class="tm-ov-item" draggable="true" data-ov-id="${esc(spec.id)}">
+      const legend = open ? this.renderer.legend(spec.id) : []
+      const [from, to] = spec.timeRange ? rangeText(spec.timeRange) : ['', '']
+      const limits = this.host.limits()
+      return `<li class="tm-ov-item${open ? ' open' : ''}" draggable="true" data-ov-id="${esc(spec.id)}">
         <div class="tm-ov-line">
-          <label title="显示"><input type="checkbox" data-ov-visible${spec.visible ? ' checked' : ''}></label>
-          <label title="给 AI"><input type="checkbox" data-ov-ai${spec.ai ? ' checked' : ''}${prefs.ai === 'none' ? ' disabled' : ''}></label>
-          <span class="tm-ov-grip" title="拖动调整上下顺序">≡</span>
+          <button type="button" class="tm-ov-caret" data-ov-do="expand" aria-expanded="${open}" title="${open ? '收起设置' : '展开设置'}">${open ? '▾' : '▸'}</button>
           ${this.renaming === spec.id
             ? `<input class="tm-ov-rename" data-ov-rename value="${esc(spec.name)}">`
-            : `<span class="tm-ov-name" title="${esc(spec.name)}">${online ? '🌐' : '📄'} ${esc(spec.name)}</span>`}
-          <select data-ov-mode title="显示方式">${MODE_LABELS.map(([value, label]) => `<option value="${value}"${value === spec.display.mode ? ' selected' : ''}>${label}</option>`).join('')}</select>
-          <input type="range" min="0.1" max="1" step="0.05" value="${spec.display.opacity}" data-ov-opacity title="透明度 ${Math.round(spec.display.opacity * 100)}%">
+            : `<span class="tm-ov-name" title="${esc(spec.name)}">${esc(spec.name)}</span>`}
+          <span class="tm-ov-kind">${online ? '在线' : '本地'}</span>
+          ${this.switchButton('show', spec.visible, spec.id, !prefs.showAll)}
+          ${this.switchButton('ai', spec.ai, spec.id, !prefs.aiAll)}
           <button type="button" data-ov-menu aria-expanded="${menu}" title="更多">⋯</button>
         </div>
-        <div class="tm-ov-meta" data-ov-meta="${esc(spec.id)}">${esc(this.metaText(spec))}</div>
-        ${this.deleting === spec.id ? `<div class="tm-ov-confirm">删除这一层？（笔记保留）<button type="button" data-ov-do="delete-yes">删除</button><button type="button" data-ov-do="delete-no">取消</button></div>` : ''}
         ${menu ? `<div class="tm-ov-menu" role="menu">
+          <button type="button" data-ov-do="only-show">只在地图上显示这一层</button>
+          <button type="button" data-ov-do="only-ai">只把这一层给 AI</button>
           <button type="button" data-ov-do="rename">重命名</button>
-          <button type="button" data-ov-do="fields">${online ? '设置' : '列的用途'}</button>
-          ${spec.display.mode === 'heat' ? `<label>热力半径 <input type="range" min="5" max="60" step="1" value="${spec.display.heatRadius}" data-ov-radius></label>` : ''}
+          <button type="button" data-ov-do="fields">${online ? '设置与字段' : '字段与列的用途'}</button>
           ${online ? '' : '<button type="button" data-ov-do="table">数据表</button>'}
           <button type="button" data-ov-do="export">导出</button>
           <button type="button" data-ov-do="delete" class="danger">删除</button>
+        </div>` : ''}
+        ${this.deleting === spec.id ? `<div class="tm-ov-confirm">删除这一层？（笔记保留）<button type="button" data-ov-do="delete-yes">删除</button><button type="button" data-ov-do="delete-no">取消</button></div>` : ''}
+        ${open ? `<div class="tm-ov-settings">
+          <label>显示方式 <select data-ov-mode>${MODE_LABELS.map(([value, label]) => `<option value="${value}"${value === spec.display.mode ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+          <label>透明度 <input type="range" min="0.1" max="1" step="0.05" value="${spec.display.opacity}" data-ov-opacity> <span>${Math.round(spec.display.opacity * 100)}%</span></label>
+          ${spec.display.mode === 'heat' ? `<label>热力半径 <input type="range" min="5" max="60" step="1" value="${spec.display.heatRadius}" data-ov-radius></label>` : ''}
+          ${spec.fields.time ? `<label>时间范围 <input data-ov-range="start" value="${esc(from)}"> ～ <input data-ov-range="end" value="${esc(to)}"></label>` : ''}
+          <label>附近最多列 <input type="number" min="0" max="50" data-ov-cap="nearbyMax" value="${spec.display.nearbyMax ?? ''}" placeholder="${limits.nearbyMax}"> 条</label>
+          <label>行程每段最多列 <input type="number" min="0" max="50" data-ov-cap="routeMax" value="${spec.display.routeMax ?? ''}" placeholder="${limits.routeMax}"> 条</label>
+          <span class="tm-ov-order">上下顺序 <button type="button" data-ov-do="up" title="上移（画在更上面）">▲</button><button type="button" data-ov-do="down" title="下移">▼</button></span>
+          <div class="tm-ov-meta" data-ov-meta="${esc(spec.id)}">${esc(this.metaText(spec))}</div>
           ${legend.length ? `<div class="tm-ov-legend">${legend.slice(0, 40).map(([name, color]) =>
             `<span><i style="background:${esc(color)}"></i>${esc(name || '(空)')}</span>`).join('')}${legend.length > 40 ? `<span>…共 ${legend.length} 类</span>` : ''}</div>` : ''}
         </div>` : ''}
       </li>`
     }).join('')
+    this.panel.classList.toggle('folded', this.panelFolded)
     this.panel.innerHTML = `
-      <header class="tm-head"><strong>叠加层</strong><div class="tm-head-actions"><button type="button" data-ov-close title="关闭">×</button></div></header>
-      <div class="tm-ov-modes"><span>视图</span>${pills('ov-view', VIEW_LABELS, prefs.view)}</div>
-      <div class="tm-ov-modes"><span>给 AI</span>${pills('ov-ai', AI_LABELS, prefs.ai)}</div>
-      <ul class="tm-ov-list">${rows || '<li class="tm-ov-empty">还没有叠加层。导入本地文件，或添加在线数据。</li>'}</ul>
-      <footer class="tm-ov-actions"><button type="button" data-ov-add="file">+ 本地文件</button><button type="button" data-ov-add="online">+ 在线数据</button></footer>`
+      <header class="tm-head"><strong data-ov-do="unfold">叠加层</strong><div class="tm-head-actions">
+        <button type="button" data-ov-do="fold" title="${this.panelFolded ? '展开' : '收起'}">${this.panelFolded ? '展开' : '收起'}</button>
+        <button type="button" data-ov-close title="关闭">×</button></div></header>
+      <div class="tm-ov-panel-body">
+        <div class="tm-ov-base">
+          <span class="tm-ov-name">基础现实数据（当前世界）</span>
+          ${this.switchButton('show', prefs.baseShow)}
+          ${this.switchButton('ai', prefs.baseAI)}
+        </div>
+        ${!prefs.showAll || !prefs.aiAll ? `<p class="tm-ov-muted tm-ov-pad">${!prefs.showAll ? '扩展设置里“显示叠加层”总开关已关，叠加层都不画。' : ''}${!prefs.aiAll ? '扩展设置里“叠加层发给 AI”总开关已关。' : ''}</p>` : ''}
+        <ul class="tm-ov-list">${rows || '<li class="tm-ov-empty">还没有叠加层。导入本地文件，或添加在线数据。</li>'}</ul>
+        <footer class="tm-ov-actions"><button type="button" data-ov-add="file">+ 本地文件</button><button type="button" data-ov-add="online">+ 在线数据</button></footer>
+      </div>`
     this.panel.querySelector<HTMLInputElement>('[data-ov-rename]')?.focus()
     this.renderButton()
   }
@@ -521,16 +676,68 @@ export class OverlayController {
       this.drawAll()
       this.refreshOnline()
       this.renderTime()
-      this.host.changed()
     }
+    this.host.changed()
+  }
+
+  /** Flip one switch: a layer's, or the base row's (stored in the global settings). */
+  private async toggleSwitch(kind: 'show' | 'ai', id: string | undefined): Promise<void> {
+    if (!id) {
+      const prefs = this.prefs()
+      this.savePrefs(kind === 'show' ? { baseShow: !prefs.baseShow } : { baseAI: !prefs.baseAI })
+      this.drawAll()
+      this.host.changed()
+      this.renderPanel()
+      return
+    }
+    const spec = this.spec(id)
+    if (!spec) return
+    await this.updateSpec(id, kind === 'show' ? { visible: !spec.visible } : { ai: !spec.ai }, kind === 'show')
+    if (kind === 'show') this.afterTimeChange()
+    this.renderPanel()
+  }
+
+  /** One-off actions: switch everything else off once; nothing stays locked. */
+  private async onlyThis(id: string, kind: 'show' | 'ai'): Promise<void> {
+    this.savePrefs(kind === 'show' ? { baseShow: false } : { baseAI: false })
+    const changed = this.specs.map((spec) => ({ ...spec, ...(kind === 'show' ? { visible: spec.id === id } : { ai: spec.id === id }), updatedAt: Date.now() }))
+    this.specs = changed
+    await saveOverlays(changed)
+    this.drawAll()
+    this.refreshOnline()
+    this.afterTimeChange()
+    this.host.changed()
+  }
+
+  private async move(id: string, step: 1 | -1): Promise<void> {
+    const index = this.specs.findIndex((spec) => spec.id === id)
+    const target = index + step
+    if (index < 0 || target < 0 || target >= this.specs.length) return
+    const list = [...this.specs]
+    ;[list[index], list[target]] = [list[target], list[index]]
+    this.specs = list.map((spec, order) => ({ ...spec, order }))
+    await saveOverlays(this.specs)
+    this.renderer.order(this.specs.map((spec) => spec.id))
+    this.renderPanel()
   }
 
   private async onPanelClick(event: MouseEvent): Promise<void> {
     const target = event.target as HTMLElement
     if (target.closest('[data-ov-close]')) { this.togglePanel(false); return }
+    const fold = target.closest('[data-ov-do=fold],[data-ov-do=unfold]')
+    if (fold && (fold.getAttribute('data-ov-do') === 'fold' || this.panelFolded)) {
+      this.panelFolded = !this.panelFolded
+      this.renderPanel()
+      return
+    }
     const add = target.closest('[data-ov-add]')?.getAttribute('data-ov-add')
     if (add === 'file') { this.fileInput.click(); return }
     if (add === 'online') { await this.addOnline(); return }
+    const switchEl = target.closest('[data-ov-switch]') as HTMLElement | null
+    if (switchEl) {
+      await this.toggleSwitch(switchEl.getAttribute('data-ov-switch') as 'show' | 'ai', switchEl.getAttribute('data-ov-for') ?? undefined)
+      return
+    }
     const id = this.itemId(target)
     if (!id) return
     if (target.closest('[data-ov-menu]')) {
@@ -541,53 +748,52 @@ export class OverlayController {
     const action = target.closest('[data-ov-do]')?.getAttribute('data-ov-do')
     if (!action) return
     const spec = this.spec(id)!
-    if (action === 'rename') { this.renaming = id; this.menuFor = undefined; this.renderPanel() }
-    if (action === 'fields') { this.menuFor = undefined; await this.editFields(spec) }
+    if (action === 'expand') {
+      if (this.expanded.has(id)) this.expanded.delete(id)
+      else this.expanded.add(id)
+      saveExpanded(this.expanded)
+      this.renderPanel()
+      return
+    }
+    this.menuFor = undefined
+    if (action === 'only-show') await this.onlyThis(id, 'show')
+    if (action === 'only-ai') await this.onlyThis(id, 'ai')
+    if (action === 'rename') this.renaming = id
+    if (action === 'fields') await this.editFields(spec)
     if (action === 'table') this.openTable(spec)
     if (action === 'export') await this.exportLayer(spec)
-    if (action === 'delete') { this.deleting = id; this.menuFor = undefined; this.renderPanel() }
-    if (action === 'delete-no') { this.deleting = undefined; this.renderPanel() }
-    if (action === 'delete-yes') await this.removeLayer(id)
+    if (action === 'delete') this.deleting = id
+    if (action === 'delete-no') this.deleting = undefined
+    if (action === 'delete-yes') { await this.removeLayer(id); return }
+    if (action === 'up') { await this.move(id, 1); return }
+    if (action === 'down') { await this.move(id, -1); return }
+    this.renderPanel()
   }
 
   private onPanelChange(event: Event): void {
     const target = event.target as HTMLInputElement
-    if (target.name === 'ov-view') {
-      this.savePrefs({ view: target.value as OverlayView })
-      this.drawAll()
-      this.refreshOnline()
-      this.renderTime()
-      this.renderButton()
-      return
-    }
-    if (target.name === 'ov-ai') {
-      this.savePrefs({ ai: target.value as OverlayAIMode })
-      this.renderPanel()
-      this.host.changed()
-      return
-    }
     const id = this.itemId(target)
     const spec = id ? this.spec(id) : undefined
     if (!spec) return
-    if (target.matches('[data-ov-visible]')) {
-      void this.updateSpec(spec.id, { visible: target.checked }).then(() => { this.afterTimeChange(); this.renderPanel() })
-    } else if (target.matches('[data-ov-ai]')) {
-      void this.updateSpec(spec.id, { ai: target.checked }, false).then(() => this.host.changed())
-    } else if (target.matches('[data-ov-mode]')) {
-      void this.updateSpec(spec.id, { display: { ...spec.display, mode: target.value as OverlayDisplayMode } })
+    if (target.matches('[data-ov-mode]')) {
+      void this.updateSpec(spec.id, { display: { ...spec.display, mode: target.value as OverlayDisplayMode } }).then(() => this.renderPanel())
     } else if (target.matches('[data-ov-opacity]')) {
-      void this.updateSpec(spec.id, { display: { ...spec.display, opacity: Number(target.value) } })
+      void this.updateSpec(spec.id, { display: { ...spec.display, opacity: Number(target.value) } }).then(() => this.renderPanel())
     } else if (target.matches('[data-ov-radius]')) {
       void this.updateSpec(spec.id, { display: { ...spec.display, heatRadius: Number(target.value) } })
+    } else if (target.matches('[data-ov-cap]')) {
+      const key = target.getAttribute('data-ov-cap') as 'nearbyMax' | 'routeMax'
+      const value = target.value.trim() === '' ? undefined : Math.min(50, Math.max(0, Math.round(Number(target.value))))
+      void this.updateSpec(spec.id, { display: { ...spec.display, [key]: Number.isFinite(value) ? value : undefined } }, false)
+    } else if (target.matches('[data-ov-range]')) {
+      const start = this.panel.querySelector<HTMLInputElement>(`[data-ov-id="${CSS.escape(spec.id)}"] [data-ov-range=start]`)?.value ?? ''
+      const end = this.panel.querySelector<HTMLInputElement>(`[data-ov-id="${CSS.escape(spec.id)}"] [data-ov-range=end]`)?.value ?? ''
+      const range = parseRange(start, end)
+      if (range) void this.updateSpec(spec.id, { timeRange: range }).then(() => { this.afterTimeChange(); this.renderPanel() })
+      else this.renderPanel()
     } else if (target.matches('[data-ov-rename]')) {
       this.commitRename(spec.id, target.value)
     }
-  }
-
-  private onPanelInput(event: Event): void {
-    const target = event.target as HTMLInputElement
-    if (!target.matches('[data-ov-opacity]')) return
-    target.title = `透明度 ${Math.round(Number(target.value) * 100)}%`
   }
 
   private onPanelKey(event: KeyboardEvent): void {
@@ -601,7 +807,7 @@ export class OverlayController {
     if (this.renaming !== id) return
     this.renaming = undefined
     const name = value.trim()
-    if (name) void this.updateSpec(id, { name }, false).then(() => { this.renderPanel(); this.host.changed() })
+    if (name) void this.updateSpec(id, { name }, false).then(() => this.renderPanel())
     else this.renderPanel()
   }
 
@@ -610,6 +816,7 @@ export class OverlayController {
     event.dataTransfer?.setData('text/plain', this.dragId ?? '')
   }
 
+  /** The list shows the top layer first; dropping on a row puts the dragged layer just above it. */
   private async onDrop(event: DragEvent): Promise<void> {
     event.preventDefault()
     const from = this.dragId
@@ -618,8 +825,8 @@ export class OverlayController {
     if (!from || !to || from === to) return
     const list = [...this.specs]
     const moving = list.splice(list.findIndex((spec) => spec.id === from), 1)[0]
-    list.splice(list.findIndex((spec) => spec.id === to), 0, moving)
-    this.specs = list.map((spec, index) => ({ ...spec, order: index }))
+    list.splice(list.findIndex((spec) => spec.id === to) + 1, 0, moving)
+    this.specs = list.map((spec, order) => ({ ...spec, order }))
     await saveOverlays(this.specs)
     this.renderer.order(this.specs.map((spec) => spec.id))
     this.renderPanel()
@@ -633,17 +840,55 @@ export class OverlayController {
     return (shell?.closest('.tm-panel') as HTMLElement | null) ?? shell ?? document.body
   }
 
-  private async importFile(file: File): Promise<void> {
-    const type = overlayFileType(file.name)
+  /** Remembered settings for the same set of columns, as a preset. */
+  private async rememberedPreset(columns: string[]): Promise<FieldPreset | undefined> {
+    const template = await getFieldTemplate(columnSignature(columns)).catch(() => undefined)
+    return template ? { meta: template.fieldMeta, titleColumns: template.titleColumns, fields: template.fields, source: '上次导入同样列的设置' } : undefined
+  }
+
+  private async remember(spec: OverlaySpec): Promise<void> {
+    if (!spec.columns.length) return
+    await saveFieldTemplate(columnSignature(spec.columns), { fieldMeta: spec.fieldMeta, titleColumns: spec.titleColumns, fields: spec.fields }).catch(() => undefined)
+  }
+
+  /**
+   * Files picked together (or packed in one zip): an overlay backup restores as-is; otherwise
+   * the first CSV / GeoJSON is the data and any JSON description file next to it fills the fields.
+   */
+  private async importFiles(files: File[]): Promise<void> {
     try {
-      if (type === 'zip') { await this.importBackup(file); return }
-      if (!type) throw new Error('只支持 .csv .tsv .txt .geojson .json，或叠加层备份 .zip')
-      this.host.toast(`正在读取 ${file.name}…`)
-      const table = await readOverlayFile(file, file.name)
-      const spec = await fileFieldsDialog(this.dialogHost(), { table, fileName: file.name, bytes: file.size })
+      let candidates: Array<{ name: string; blob: Blob }> = []
+      for (const file of files) {
+        if (overlayFileType(file.name) !== 'zip') { candidates.push({ name: file.name, blob: file }); continue }
+        const entries = await readZip(file, { shouldRead: () => true })
+        if (await isOverlayBackup(entries)) { await this.importBackup(file); return }
+        candidates = candidates.concat(entries.filter((entry) => !entry.path.startsWith('__MACOSX/')).map((entry) => ({ name: entry.path, blob: entry.blob })))
+      }
+      const isData = (name: string) => overlayFileType(name) === 'csv' || (overlayFileType(name) === 'geojson' && !/(datapackage|metadata|schema)[^/]*\.json$/i.test(name))
+      const data = candidates.find((item) => isData(item.name))
+      if (!data) throw new Error('没有找到数据文件：需要 .csv / .tsv / .geojson，或叠加层备份 .zip')
+      const fileName = data.name.split('/').pop() ?? data.name
+      this.host.toast(`正在读取 ${fileName}…`)
+      const table = await readOverlayFile(data.blob, fileName)
+      let preset: FieldPreset | undefined
+      for (const item of candidates.filter((entry) => entry !== data && /\.json$/i.test(entry.name))) {
+        let json: unknown
+        try { json = JSON.parse(await item.blob.text()) } catch { continue }
+        for (const reader of DESCRIPTION_READERS) {
+          const descriptions = reader.read(json, fileName)
+          if (descriptions) { preset = { descriptions, source: reader.label }; break }
+        }
+        if (preset) break
+      }
+      preset ??= await this.rememberedPreset(table.columns)
+      const prefs = this.prefs()
+      const spec = await fileFieldsDialog(this.dialogHost(), {
+        table, fileName, bytes: data.blob.size, preset, defaults: { visible: prefs.defaultShow, ai: prefs.defaultAI },
+      })
       if (!spec) return
       spec.order = this.nextOrder()
-      await saveOverlay(spec, file)
+      await saveOverlay(spec, data.blob)
+      await this.remember(spec)
       this.specs.push(spec)
       this.tables.set(spec.id, table)
       this.fileRecords.set(spec.id, tableRecords(table, spec.fields))
@@ -672,10 +917,15 @@ export class OverlayController {
   }
 
   private async addOnline(): Promise<void> {
-    const spec = await onlineDialog(this.dialogHost())
+    const prefs = this.prefs()
+    const spec = await onlineDialog(this.dialogHost(), undefined, {
+      defaults: { visible: prefs.defaultShow, ai: prefs.defaultAI },
+      findPreset: (columns) => this.rememberedPreset(columns),
+    })
     if (!spec) return
     spec.order = this.nextOrder()
     await saveOverlay(spec)
+    await this.remember(spec)
     this.specs.push(spec)
     this.ensureLoader(spec)
     this.afterAdd(spec)
@@ -710,6 +960,7 @@ export class OverlayController {
     if (!next) return
     this.nearby.delete(spec.id)
     await this.updateSpec(spec.id, next)
+    await this.remember(next)
     this.ensureLoaderIfOnline(next)
     this.afterTimeChange()
     this.renderPanel()
@@ -765,16 +1016,26 @@ export class OverlayController {
 
   // ── time bar ───────────────────────────────────────────────────────────────
 
+  /**
+   * The bottom floating area holds one thing at a time. While the itinerary shelf is open
+   * (or the user folded the bar), the time bar becomes a small button in the top row.
+   */
   private renderTime(): void {
     if (!this.timeBar) return
     const state = this.timeState()
-    if (!state || this.prefs().view === 'hidden') {
+    const shell = this.host.shell()
+    if (!state || !this.prefs().showAll) {
       this.timeBar.hidden = true
-      this.host.shell()?.classList.remove('tm-ov-has-time')
+      this.timeChip.hidden = true
+      shell?.classList.remove('tm-ov-has-time')
       return
     }
-    this.timeBar.hidden = false
-    this.host.shell()?.classList.add('tm-ov-has-time')
+    const folded = this.timeFolded || this.host.routeShelfOpen()
+    this.timeChip.hidden = !folded
+    this.timeChip.textContent = `时间 ${cursorLabel(state.cursor)}`
+    this.timeBar.hidden = folded
+    shell?.classList.toggle('tm-ov-has-time', !folded)
+    if (folded) return
     const { cursor, unit, range, count, index, layers } = state
     const bce = cursor.year <= 0
     const shownYear = bce ? 1 - cursor.year : cursor.year
@@ -787,22 +1048,47 @@ export class OverlayController {
           return `<div class="tm-ov-band" title="${esc(spec.name)}：${esc(spanLabel(spec.timeRange!))}"><span>${esc(spec.name)}</span><i style="left:${left}%;width:${Math.max(1, width)}%"></i></div>`
         }).join('')}</div>`
       : ''
-    this.timeBar.classList.toggle('open', this.timeOpen)
     this.timeBar.innerHTML = `
-      <button type="button" class="tm-ov-time-toggle" data-ov-time-toggle aria-expanded="${this.timeOpen}">⏱ ${esc(cursorLabel(cursor))} ▾</button>
       <div class="tm-ov-time-body">
         <div class="tm-ov-time-fields">
-          <span>⏱</span>
+          <strong>时间</strong>
           <select data-ov-era>${option(0, '公元', !bce)}${option(1, '公元前', bce)}</select>
           <input type="number" min="1" step="1" data-ov-year value="${shownYear}"> 年
           <select data-ov-month>${option('', '—', cursor.month === undefined)}${Array.from({ length: 12 }, (_, i) => option(i + 1, String(i + 1), cursor.month === i + 1)).join('')}</select> 月
           <select data-ov-day${cursor.month === undefined ? ' disabled' : ''}>${option('', '—', cursor.day === undefined)}${Array.from({ length: days }, (_, i) => option(i + 1, String(i + 1), cursor.day === i + 1)).join('')}</select> 日
           <span class="tm-ov-time-names">${esc(layers.map((spec) => spec.name).join(' · '))}</span>
+          <button type="button" class="tm-ov-time-fold" data-ov-time-fold title="收起成按钮">收起</button>
         </div>
         <input type="range" min="0" max="${count - 1}" step="1" value="${index}" data-ov-slider aria-label="按${unit === 'year' ? '年' : unit === 'month' ? '月' : '日'}拖动">
         <div class="tm-ov-time-ends"><span>${esc(spanLabel({ start: range.start, end: range.start + 1e-6 }))}</span><span>按${unit === 'year' ? '年' : unit === 'month' ? '月' : '日'}拖动</span><span>${esc(spanLabel({ start: range.end - 1e-6, end: range.end }))}</span></div>
         ${bands}
       </div>`
+  }
+
+  private foldTime(): void {
+    this.timeFolded = true
+    this.renderTime()
+  }
+
+  /** Bring the time bar back; it takes the bottom area from the itinerary shelf. */
+  private unfoldTime(): void {
+    this.timeFolded = false
+    if (this.host.routeShelfOpen()) this.host.closeRouteShelf()
+    this.renderTime()
+  }
+
+  /** The global switches changed in the extension settings. */
+  prefsChanged(): void {
+    this.drawAll()
+    this.refreshOnline()
+    this.renderTime()
+    this.renderPanel()
+  }
+
+  /** Called when the itinerary shelf opens or closes. */
+  routeShelfChanged(): void {
+    if (!this.host.routeShelfOpen()) this.timeFolded = false
+    this.renderTime()
   }
 
   private fieldCursor(): OverlayCursor | undefined {
@@ -881,15 +1167,18 @@ export class OverlayController {
     this.renderCard()
   }
 
-  private closeCard(): void {
+  /** Close the record details in the inspector (also called when the host shows something else). */
+  closeCard(): void {
+    if (!this.detail) return
     this.detail = undefined
-    this.card.hidden = true
+    this.host.closeDetail(this.card)
   }
 
   private detailProps(detail: Detail): Record<string, unknown> {
     return detail.full ?? detail.record.props
   }
 
+  /** Record details in the right-hand inspector, laid out like place details. */
   private renderCard(): void {
     const detail = this.detail
     const spec = detail ? this.spec(detail.layerId) : undefined
@@ -899,24 +1188,32 @@ export class OverlayController {
     const noteKey = overlayNoteKey(spec, detail.record)
     const picked = this.prefs().picks.some((pick) => pick.layerId === spec.id && pick.key === detail.record.key)
     const time = spec.fields.time ? props[spec.fields.time] : undefined
-    this.card.hidden = false
+    const point = detail.record.geometry?.type === 'Point'
+    const rows = shownFields({ ...spec, columns }, props, 'detail', columns)
     this.card.innerHTML = `
-      <header class="tm-head"><strong>${esc(recordLabel(spec, { ...detail.record, props }))}</strong>
+      <header class="tm-head"><strong>${esc(recordTitle(spec, { ...detail.record, props }))}</strong>
         <div class="tm-head-actions"><button type="button" data-ov-card-close title="关闭">×</button></div></header>
-      <div class="tm-ov-card-meta">${esc(spec.name)}${detail.record.row !== undefined ? ` · 第 ${detail.record.row} 行` : ''}${time ? ` · ${esc(time)}` : ''}</div>
-      ${detail.loading ? '<p class="tm-ov-muted">正在取整条记录…</p>' : ''}
-      ${detail.error ? `<p class="tm-ov-warn">${esc(detail.error)}</p>` : ''}
-      <table class="tm-ov-fields">${columns.map((column) => {
-        const value = props[column]
-        return `<tr><th>${esc(column)}</th><td>${esc(value !== null && typeof value === 'object' ? JSON.stringify(value) : value ?? '')}</td></tr>`
-      }).join('')}</table>
-      <label class="tm-ov-note">我的笔记<textarea data-ov-note data-ov-note-key="${esc(noteKey)}">${esc(globalNote(noteKey) ?? '')}</textarea></label>
-      <label class="tm-ov-pick"><input type="checkbox" data-ov-pick${picked ? ' checked' : ''}${detail.loading ? ' disabled' : ''}> 给 AI（这一条的全部列和笔记）</label>`
+      <div class="tm-place-body">
+        <div class="tm-place-detail-meta">${esc(spec.name)}${detail.record.row !== undefined ? ` · 第 ${detail.record.row} 行` : ''}${time ? ` · ${esc(displayValue(time))}` : ''}</div>
+        ${point ? '<div class="tm-place-actions"><button type="button" data-ov-card-center>居中</button></div>' : ''}
+        ${detail.loading ? '<p class="tm-ov-muted">正在取整条记录…</p>' : ''}
+        ${detail.error ? `<p class="tm-ov-warn">${esc(detail.error)}</p>` : ''}
+        <table class="tm-ov-fields">${rows.map(([label, value]) => `<tr><th>${esc(label)}</th><td>${esc(value)}</td></tr>`).join('')}</table>
+        <div class="tm-place-note"><label>我的笔记</label>
+          <textarea data-ov-note data-ov-note-key="${esc(noteKey)}" placeholder="写下这条记录的笔记…">${esc(globalNote(noteKey) ?? '')}</textarea></div>
+        <label class="tm-ov-pick"><input type="checkbox" data-ov-pick${picked ? ' checked' : ''}${detail.loading ? ' disabled' : ''}> 给 AI（这一条勾了“给 AI”的列和笔记）</label>
+      </div>`
+    this.host.openDetail(this.card)
   }
 
   private onCardClick(event: MouseEvent): void {
     const target = event.target as HTMLElement
     if (target.closest('[data-ov-card-close]')) { this.closeCard(); return }
+    if (target.closest('[data-ov-card-center]')) {
+      const geometry = this.detail?.record.geometry
+      if (geometry?.type === 'Point') this.host.flyTo(geometry.coordinates[0], geometry.coordinates[1])
+      return
+    }
     const box = target.closest('[data-ov-pick]') as HTMLInputElement | null
     if (!box || !this.detail) return
     const spec = this.spec(this.detail.layerId)
@@ -924,7 +1221,7 @@ export class OverlayController {
     const key = this.detail.record.key
     const others = this.prefs().picks.filter((pick) => !(pick.layerId === spec.id && pick.key === key))
     const props = this.detailProps(this.detail)
-    this.savePrefs({ picks: box.checked ? [...others, { layerId: spec.id, key, label: recordLabel(spec, { ...this.detail.record, props }), props }] : others })
+    this.savePrefs({ picks: box.checked ? [...others, { layerId: spec.id, key, label: recordTitle(spec, { ...this.detail.record, props }), props }] : others })
     this.host.changed()
   }
 
@@ -937,7 +1234,7 @@ export class OverlayController {
 }
 
 function loaderText(status: LoaderStatus): string {
-  if (status.state === 'disabled') return '已隐藏，不取数据'
+  if (status.state === 'disabled') return '地图上已关，不取数据'
   if (status.state === 'zoom') return `放大到 ${status.minZoom} 级以上显示`
   const parts: string[] = []
   if (status.state === 'loading') parts.push('正在取数据…')

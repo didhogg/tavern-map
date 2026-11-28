@@ -197,6 +197,8 @@ export function onlineAdapter(spec: OverlaySpec): SourceAdapter | undefined {
 export type SocrataColumn = {
   fieldName: string
   name: string
+  /** The portal's explanation of the column. */
+  description?: string
   type: string
   smallest?: string
   largest?: string
@@ -240,6 +242,7 @@ type SocrataView = {
   columns?: Array<{
     fieldName: string
     name?: string
+    description?: string
     dataTypeName?: string
     cachedContents?: { smallest?: unknown; largest?: unknown; top?: Array<{ item?: unknown; count?: string | number }>; non_null?: string }
   }>
@@ -256,6 +259,7 @@ export function describeSocrataView(domain: string, datasetId: string, view: Soc
       return {
         fieldName: column.fieldName,
         name: column.name ?? column.fieldName,
+        ...(column.description?.trim() ? { description: column.description.trim() } : {}),
         type: column.dataTypeName ?? 'text',
         smallest: text(cached.smallest),
         largest: text(cached.largest),
@@ -280,6 +284,16 @@ export function describeSocrataView(domain: string, datasetId: string, view: Soc
     categoryColumns: columns.filter((c) => c.type === 'text' && c.top.length > 1 && c.topShare >= 0.5).map((c) => c.fieldName),
     idColumns: columns.filter((c) => c.type !== 'point' && c.top.length > 1 && c.topMax === 1).map((c) => c.fieldName),
   }
+}
+
+const plain = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, '')
+
+/** The portal's column names and explanations, as field descriptions. */
+export function socrataDescriptions(description: SocrataDescription): Record<string, { title?: string; description?: string }> {
+  return Object.fromEntries(description.columns.map((column) => [column.fieldName, {
+    ...(plain(column.name) !== plain(column.fieldName) ? { title: column.name } : {}),
+    ...(column.description ? { description: column.description } : {}),
+  }]))
 }
 
 export async function describeSocrata(input: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<SocrataDescription> {

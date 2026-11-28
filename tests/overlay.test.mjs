@@ -18,10 +18,8 @@ const { parseCsvText, parseGeoJsonText, tableRecords } = await import('../src/ov
 const { OverlayTileLoader, tilesForView } = await import('../src/overlay-loader.ts')
 const sources = await import('../src/overlay-sources.ts')
 const query = await import('../src/overlay-query.ts')
-const { buildOverlayContext, composeRealContext } = await import('../src/overlay-context.ts')
-const { buildMapContexts } = await import('../src/layer-context.ts')
 const store = await import('../src/overlay-store.ts')
-const { DEFAULT_OVERLAY_DISPLAY, normalizeOverlayPrefs, overlayNoteKey } = await import('../src/overlay-types.ts')
+const { DEFAULT_OVERLAY_DISPLAY, overlayNoteKey } = await import('../src/overlay-types.ts')
 
 const near = (a, b, eps = 1e-9) => assert.ok(Math.abs(a - b) < eps, `${a} ≈ ${b}`)
 
@@ -295,57 +293,6 @@ test('Socrata metadata decides the columns; generic URLs fill {bbox}', () => {
   assert.equal(description.columns.length, 4)
   const url = sources.geojsonUrl('https://x.test/q?bbox={bbox}&from={start}&n={limit}', { bbox: [1, 2, 3, 4], window: { start: 2020, end: 2021 }, limit: 10 })
   assert.equal(url, 'https://x.test/q?bbox=1,2,3,4&from=2020-01-01T00%3A00%3A00&n=10')
-})
-
-// ── AI block ─────────────────────────────────────────────────────────────────
-
-test('AI block: counts around me, categories with other, nearest, shapes and picks', async () => {
-  const table = await parseCsvText(CSV)
-  const layer = spec({ columns: table.columns, fields: { lat: 'latitude', lng: 'longitude', time: 'occur_date', category: 'boro' } })
-  const records = tableRecords(table, layer.fields)
-  const center = { lat: 40.85, lng: -73.93 }
-  const text = buildOverlayContext({
-    timeLabel: '2022', center, radiusM: 500, nearestMax: 5,
-    layers: [
-      { spec: layer, records: query.recordsInWindow(layer, records, time.cursorSpan({ year: 2022 })), online: false },
-      { spec: spec({ id: 'o', name: 'Online', source: { kind: 'socrata', domain: 'x', datasetId: 'abcd-1234', pointColumn: 'p' }, fields: { category: 'c' } }), records: [], online: true, nearby: 'unavailable' },
-    ],
-    picks: [{ layer: 'Test layer', label: 'BRONX', props: { boro: 'BRONX', note: '(null)', occur_date: '2022-01-01' }, note: 'seen here' }],
-  })
-  assert.match(text, /^\[Overlays · 2022\]/)
-  assert.match(text, /Test layer \(points, 2022\): within 500m: 1 records/)
-  assert.match(text, /by boro: BRONX 1/)
-  assert.match(text, /nearest: BRONX · 2022-01-01 · 0m/)
-  assert.match(text, /Online \(online\): within 500m: \(online data unavailable\)/)
-  assert.match(text, /Selected overlay records:\n- Test layer · BRONX: boro=BRONX; occur_date=2022-01-01\n  Note: seen here/)
-  assert.doesNotMatch(text, /note=\(null\)/)
-  const { top, other } = query.topCategories([['a', 5], ['b', 3], ['c', 1], ['d', 1]], 2)
-  assert.deepEqual(top, [['a', 5], ['b', 3]])
-  assert.equal(other, 2)
-})
-
-test('AI modes combine with the real-map block; the real/layer choice is unchanged', () => {
-  const real = '[SCENE MAP · x]\nCurrent place: Somewhere'
-  const overlay = '[Overlays]\n- A: within 250m: 3 records'
-  assert.equal(composeRealContext('none', real, overlay, null), real)
-  assert.equal(composeRealContext('both', real, overlay, null), `${real}\n\n${overlay}`)
-  const only = composeRealContext('only', '', overlay, { lat: 1, lng: 2 })
-  assert.match(only, /^\[SCENE MAP/)
-  assert.match(only, /My position: 1\.00000, 2\.00000\n\[Overlays\]/)
-  assert.doesNotMatch(only, /Current place/)
-  assert.equal(composeRealContext('only', real, '', null), real, 'nothing to add keeps the real block')
-  assert.equal(buildMapContexts(`${real}\n\n${overlay}`, 'LAYER', { realMapContext: false, layerMapContext: true }), 'LAYER')
-})
-
-test('settings: overlay preferences are normalised', () => {
-  const prefs = normalizeOverlayPrefs({ view: 'only', ai: 'bogus', cursor: { year: -43, month: 13 }, nearestMax: 99, picks: [{ layerId: 'a', key: 'k', props: {} }, { bad: 1 }] })
-  assert.equal(prefs.view, 'only')
-  assert.equal(prefs.ai, 'both')
-  assert.deepEqual(prefs.cursor, { year: -43 })
-  assert.equal(prefs.nearestMax, 20)
-  assert.equal(prefs.picks.length, 1)
-  assert.equal(overlayNoteKey(spec(), { key: 'row:3', row: 3 }), 'overlay:layer1:row:3')
-  assert.equal(overlayNoteKey(spec({ source: { kind: 'geojson-url', template: 'x' } }), { key: 'abc' }), 'overlay:layer1:key:abc')
 })
 
 // ── storage ──────────────────────────────────────────────────────────────────

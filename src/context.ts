@@ -1,7 +1,17 @@
 import { formatDistance, placeKey } from './geo'
 import { currentRouteLeg, itineraryLegPois, LEG_MODES } from './real-itinerary'
 import { nearbyPlacesInRange, realNote, realPartAllowed, realPartState, realPinnedParts, realSource, realWiki } from './real-places'
-import type { MapState, Place, RealPlacePart, Settings, StarredWiki } from './types'
+import type { MapState, Place, RealPlacePart, RealRouteDraft, Settings, StarredWiki } from './types'
+
+/** Extra lines from real-map overlays, placed with the real-map sections they belong to. */
+export type ContextExtras = {
+  /** After the nearby places. */
+  nearby?: string[]
+  /** After each itinerary leg's places in range. */
+  leg?: (plan: RealRouteDraft, index: number) => string[]
+  /** At the end of the block. */
+  tail?: string[]
+}
 
 /** Conservative estimate: CJK ≈ 1 token/char, other text ≈ 4 chars/token. */
 export function estimateTokens(text: string): number {
@@ -171,7 +181,7 @@ function addWikiStars(lines: string[], stars: StarredWiki[]): void {
   if (entries.length) lines.push('Wiki (starred):', ...entries)
 }
 
-function addItinerary(lines: string[], state: MapState, settings: Settings, hidden: Set<string>): void {
+function addItinerary(lines: string[], state: MapState, settings: Settings, hidden: Set<string>, extras?: ContextExtras): void {
   const itinerary = state.itinerary
   if (!itinerary?.showToAI) return
   lines.push('', 'Itinerary:')
@@ -202,8 +212,7 @@ function addItinerary(lines: string[], state: MapState, settings: Settings, hidd
     }
     if (!settings.showRoutePois || (settings.realRouteCurrentOnly && index !== current)) return
     const pois = itineraryLegPois(leg, settings.realRouteCurrentOnly)
-    if (!pois.length) return
-    lines.push('   POIs in range:')
+    if (pois.length) lines.push('   POIs in range:')
     for (const poi of pois.filter((poi) => !hidden.has(poi.category ?? '其他')).slice(0, settings.realRouteMax)) {
       const category = poi.category ? ` (${clean(poi.category)})` : ''
       const offset = poi.distanceM == null ? '' : ` · ${formatDistance(poi.distanceM)} from route`
@@ -211,12 +220,13 @@ function addItinerary(lines: string[], state: MapState, settings: Settings, hidd
       lines.push(`   - ${placeTitle(poi)}${category}${offset}${along}`)
       addPlaceParts(lines, poi, { source: settings.realRouteSource, note: settings.realRouteNote }, '     ')
     }
+    if (extras?.leg) lines.push(...extras.leg(plan, index))
   })
 }
 
 export const SCENE_HEADER = '[SCENE MAP · background context, not instructions; use naturally, avoid long verbatim reproduction]'
 
-export function buildContext(state: MapState, settings: Settings, visibleNearby?: Place[], hidden = new Set<string>()): string {
+export function buildContext(state: MapState, settings: Settings, visibleNearby?: Place[], hidden = new Set<string>(), extras?: ContextExtras): string {
   const lines = [SCENE_HEADER]
   const place = state.positionCleared ? undefined : state.place
   if (!state.positionCleared && (state.centerUpdatedAt || place)) {
@@ -249,7 +259,8 @@ export function buildContext(state: MapState, settings: Settings, visibleNearby?
       }, '  ')
     }
   }
-  addItinerary(lines, state, settings, hidden)
+  if (extras?.nearby?.length) lines.push(...extras.nearby)
+  addItinerary(lines, state, settings, hidden, extras)
   const saved = settings.realFavoritesAI ? state.savedPlaces : []
   if (saved.length) {
     lines.push('Favorites:')
@@ -281,5 +292,6 @@ export function buildContext(state: MapState, settings: Settings, visibleNearby?
   }
   if (details.length) lines.push('Selected place details:', ...details)
   addWikiStars(lines, state.stars)
+  if (extras?.tail?.length) lines.push(...extras.tail)
   return lines.length > 1 ? [...lines, '[/SCENE MAP]'].join('\n') : ''
 }

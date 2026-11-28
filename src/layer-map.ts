@@ -1,4 +1,5 @@
 import { addProtocol, Map as MapLibreMap } from 'maplibre-gl'
+import { renderCategoryList } from './category-list'
 import { buildLayerContext } from './layer-context'
 import { itineraryRegions, pointInRing, regionChain, regionsAtPoint } from './layer-regions'
 import {
@@ -392,6 +393,7 @@ const PANEL_HTML = `
       <div class="tml-side-heading">
         <span>图层</span>
         <span id="tml-visible-count" class="tml-side-count">0</span>
+        <button type="button" class="tm-side-close" data-action="left-close" title="收回左栏" aria-label="收回左栏">×</button>
       </div>
       <div class="tml-filter">
         <input id="tml-filter" type="search" placeholder="筛选分类…" autocomplete="off" aria-label="筛选分类">
@@ -1445,7 +1447,13 @@ export class LayerMapUI {
         this.zoomAt(this.canvasEl.clientWidth / 2, this.canvasEl.clientHeight / 2, 1 / 1.45)
         break
       case 'filters':
-        this.panelEl.classList.toggle('filters-open')
+        if (this.panelEl.classList.contains('tml-left-closed')) this.panelEl.classList.remove('tml-left-closed')
+        else this.panelEl.classList.toggle('filters-open')
+        break
+      case 'left-close':
+        // Narrow: the slide-in column closes. Wide: the column is put away; 【图层】 brings it back.
+        if (this.panelEl.classList.contains('filters-open')) this.panelEl.classList.remove('filters-open')
+        else this.panelEl.classList.add('tml-left-closed')
         break
       case 'labels':
         // Labels are on unless explicitly turned off (undefined = on).
@@ -4361,89 +4369,41 @@ export class LayerMapUI {
 
   private renderCategories(): void {
     if (!this.categoriesEl) return
-    this.categoriesEl.replaceChildren()
     const pkg = this.pkg
-    if (!pkg) {
-      this.categoriesEl.append(textElement('div', 'tml-empty-small', '导入地图包后显示分类。'))
-      return
-    }
-    const query = this.categoryFilterEl.value.trim().toLowerCase()
-    const hidden = new Set(this.state.hiddenCategories ?? [])
     const counts = new Map<string, number>()
-    for (const marker of this.effectiveMarkerList) {
+    for (const marker of pkg ? this.effectiveMarkerList : []) {
       counts.set(marker.categoryId, (counts.get(marker.categoryId) ?? 0) + 1)
     }
     const groups = new Map<string, { name: string; order: number; categories: LayerCategory[] }>()
-    for (const category of this.effectiveCategoryList) {
+    for (const category of pkg ? this.effectiveCategoryList : []) {
       const groupId = category.groupId ?? '__ungrouped'
       const group = this.effectiveGroupList.find((item) => item.id === category.groupId)
       if (!groups.has(groupId)) {
-        groups.set(groupId, {
-          name: group?.name ?? '未分组',
-          order: group?.order ?? 9999,
-          categories: [],
-        })
+        groups.set(groupId, { name: group?.name ?? '未分组', order: group?.order ?? 9999, categories: [] })
       }
       groups.get(groupId)!.categories.push(category)
     }
-    const groupList = [...groups.entries()].sort((a, b) => a[1].order - b[1].order)
-    let visibleGroups = 0
-    for (const group of groupList.map((entry) => entry[1])) {
-      const categories = group.categories
-        .filter((category) => {
-          if (!query) return true
-          return (
-            category.name.toLowerCase().includes(query) ||
-            group.name.toLowerCase().includes(query)
-          )
-        })
-        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-      if (categories.length === 0) continue
-      visibleGroups += 1
-      const details = document.createElement('details')
-      details.className = 'tml-cat-group'
-      details.open = groupList.length <= 2 || visibleGroups <= 2
-      const summary = document.createElement('summary')
-      const label = document.createElement('span')
-      label.textContent = group.name
-      const count = document.createElement('span')
-      count.className = 'tml-cat-group-count'
-      count.textContent = `${categories.filter((category) => !hidden.has(category.id)).length}/${categories.length}`
-      summary.append(label, count)
-      details.append(summary)
-      for (const category of categories) {
-        const row = document.createElement('label')
-        row.className = 'tml-cat-row'
-        const checkbox = document.createElement('input')
-        checkbox.type = 'checkbox'
-        checkbox.checked = !hidden.has(category.id)
-        checkbox.addEventListener('change', () => {
-          const next = new Set(this.state.hiddenCategories ?? [])
-          if (checkbox.checked) next.delete(category.id)
-          else next.add(category.id)
-          this.state.hiddenCategories = [...next]
-          this.renderCategories()
-          this.refreshContext()
-          this.persist()
-          this.requestDraw()
-        })
-        const swatch = document.createElement('span')
-        swatch.className = 'tml-swatch'
-        swatch.style.background = category.color
-        const name = document.createElement('span')
-        name.className = 'tml-cat-name'
-        name.textContent = category.name
-        const count = document.createElement('span')
-        count.className = 'tml-cat-count'
-        count.textContent = String(counts.get(category.id) ?? 0)
-        row.append(checkbox, swatch, name, count)
-        details.append(row)
-      }
-      this.categoriesEl.append(details)
-    }
-    if (this.categoriesEl.childElementCount === 0) {
-      this.categoriesEl.append(textElement('div', 'tml-empty-small', '没有匹配的分类。'))
-    }
+    renderCategoryList(this.categoriesEl, {
+      groups: [...groups.values()].sort((a, b) => a.order - b.order).map((group) => ({
+        name: group.name,
+        categories: [...group.categories].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+          .map((category) => ({ id: category.id, name: category.name, color: category.color, count: counts.get(category.id) ?? 0 })),
+      })),
+      hidden: new Set(this.state.hiddenCategories ?? []),
+      query: this.categoryFilterEl.value.trim().toLowerCase(),
+      emptyText: '导入地图包后显示分类。',
+      noMatchText: '没有匹配的分类。',
+      onToggle: (id, shown) => {
+        const next = new Set(this.state.hiddenCategories ?? [])
+        if (shown) next.delete(id)
+        else next.add(id)
+        this.state.hiddenCategories = [...next]
+        this.renderCategories()
+        this.refreshContext()
+        this.persist()
+        this.requestDraw()
+      },
+    })
   }
 
   private renderDetail(): void {

@@ -8,6 +8,7 @@ import { haversine } from './geo'
 import { overlaps } from './overlay-time'
 import type { OverlayRecord, OverlaySpec, OverlayTimeSpan } from './overlay-types'
 import { isEmptyValue } from './overlay-detect'
+import { recordTitle } from './overlay-fields'
 
 export type LatLng = { lat: number; lng: number }
 
@@ -112,10 +113,7 @@ export function countBy(records: OverlayRecord[], field: string | undefined): Ar
   return [...counts]
 }
 
-/** Short label of a record: name column, else category, else its key. */
+/** Short label of a record (its title columns, else name/category, else its row). */
 export function recordLabel(spec: OverlaySpec, record: Pick<OverlayRecord, 'key' | 'props' | 'row'>): string {
-  for (const field of [spec.fields.name, spec.fields.category]) {
-    if (field && !isEmptyValue(record.props[field])) return String(record.props[field])
-  }
-  return record.row !== undefined ? `第 ${record.row} 行` : record.key
+  return recordTitle(spec, record)
 }

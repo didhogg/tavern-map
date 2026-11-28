@@ -3,9 +3,9 @@
  * table. Dialogs only collect choices; all counting comes from the overlay modules.
  */
 import { columnStats, detectFields, type ColumnStats } from './overlay-detect'
+import { applyDescriptions, columnShown, displayValue, fieldLabel, type FieldDescriptions } from './overlay-fields'
 import { tableRecords, type ParsedTable } from './overlay-read'
-import { recordLabel } from './overlay-query'
-import { describeSocrata, socrataYearBins, type SocrataDescription } from './overlay-sources'
+import { describeSocrata, socrataDescriptions, socrataYearBins, type SocrataDescription } from './overlay-sources'
 import {
   autoRange,
   autoRangeFromYears,
@@ -19,6 +19,7 @@ import {
   DEFAULT_OVERLAY_DISPLAY,
   type OverlayDisplayMode,
   type OverlayFieldMap,
+  type OverlayFieldMeta,
   type OverlayRecord,
   type OverlaySpec,
   type OverlayTimeSpan,
@@ -51,12 +52,94 @@ function modePills(mode: OverlayDisplayMode): string {
     `<label class="tm-ov-pill"><input type="radio" name="ov-mode" value="${value}"${value === mode ? ' checked' : ''}> ${label}</label>`).join('')
 }
 
-function columnOptions(columns: string[], selected: string | undefined, stats?: Map<string, ColumnStats>, empty = '（不用）'): string {
+/** Example values per column, for the dropdowns and the field table. */
+type Samples = Map<string, string[]>
+
+function samplesOf(stats: ColumnStats[]): Samples {
+  return new Map(stats.map((s) => [s.column, s.samples]))
+}
+
+/** Options read "显示名（原列名）· 例：…", so a column is recognisable before it is renamed. */
+function columnOptions(columns: string[], selected: string | undefined, samples?: Samples, empty = '（不用）', meta?: Record<string, OverlayFieldMeta>): string {
   return [`<option value="">${esc(empty)}</option>`, ...columns.map((column) => {
-    const sample = stats?.get(column)?.samples.slice(0, 2).join(' / ')
-    return `<option value="${esc(column)}"${column === selected ? ' selected' : ''}>${esc(column)}${sample ? ` — ${esc(sample.slice(0, 40))}` : ''}</option>`
+    const label = meta?.[column]?.label?.trim()
+    const example = samples?.get(column)?.[0]
+    const text = `${label ? `${label}（${column}）` : column}${example ? ` · 例：${displayValue(example).slice(0, 30)}` : ''}`
+    return `<option value="${esc(column)}"${column === selected ? ' selected' : ''}>${esc(text)}</option>`
   })].join('')
 }
+
+/** The field step: display name, where each column shows, example, explanation; and the title. */
+function fieldsSection(columns: string[], meta: Record<string, OverlayFieldMeta>, titleColumns: string[], samples: Samples, source: string | undefined): string {
+  const spec = { fieldMeta: meta }
+  const box = (column: string, where: 'detail' | 'ai' | 'list') =>
+    `<input type="checkbox" data-ov-meta-flag="${where}" data-ov-col="${esc(column)}"${columnShown(spec, column, where) ? ' checked' : ''}>`
+  const titlePick = (index: number) =>
+    `<select data-ov-title="${index}">${columnOptions(columns, titleColumns[index], samples, '（无）', meta)}</select>`
+  return `<details class="tm-ov-fields-step" open>
+    <summary>字段 <span class="tm-ov-muted">字段来源：${esc(source ?? '原列名（没有找到说明）')}</span></summary>
+    <div class="tm-ov-row">标题用 ${titlePick(0)} + ${titlePick(1)}
+      <button type="button" data-ov-fields="detail-all">详情全选</button>
+      <button type="button" data-ov-fields="reset">恢复成原列名</button></div>
+    <div class="tm-ov-table-wrap"><table class="tm-ov-table tm-ov-field-table">
+      <thead><tr><th>原列名</th><th>显示成</th><th>详情</th><th>给 AI</th><th>附近列表</th><th>例子</th></tr></thead>
+      <tbody>${columns.map((column) => `<tr>
+        <td>${esc(column)}</td>
+        <td><input data-ov-label="${esc(column)}" value="${esc(meta[column]?.label ?? '')}" placeholder="${esc(column)}"></td>
+        <td>${box(column, 'detail')}</td><td>${box(column, 'ai')}</td><td>${box(column, 'list')}</td>
+        <td>${esc(displayValue(samples.get(column)?.[0] ?? '').slice(0, 40))}</td></tr>
+        ${meta[column]?.description ? `<tr class="tm-ov-field-note"><td></td><td colspan="5">说明：${esc(meta[column]!.description)}</td></tr>` : ''}`).join('')}</tbody>
+    </table></div></details>`
+}
+
+type FieldState = { meta: Record<string, OverlayFieldMeta>; titleColumns: string[] }
+
+/** Apply one change from the field step; true when something changed. */
+function onFieldEvent(target: HTMLElement, columns: string[], state: FieldState): boolean {
+  const column = target.getAttribute('data-ov-col') ?? target.getAttribute('data-ov-label')
+  if (target.matches('[data-ov-label]') && column) {
+    const label = (target as HTMLInputElement).value.trim()
+    state.meta = { ...state.meta, [column]: { ...state.meta[column], label: label || undefined } }
+    return true
+  }
+  if (target.matches('[data-ov-meta-flag]') && column) {
+    const where = target.getAttribute('data-ov-meta-flag') as 'detail' | 'ai' | 'list'
+    state.meta = { ...state.meta, [column]: { ...state.meta[column], [where]: (target as HTMLInputElement).checked } }
+    return true
+  }
+  if (target.matches('[data-ov-title]')) {
+    const index = Number(target.getAttribute('data-ov-title'))
+    const next = [...state.titleColumns]
+    next[index] = (target as HTMLSelectElement).value
+    state.titleColumns = next.filter((value, i) => value || i < next.length - 1).filter(Boolean)
+    return true
+  }
+  if (target.matches('[data-ov-fields=detail-all]')) {
+    state.meta = Object.fromEntries(columns.map((c) => [c, { ...state.meta[c], detail: true }]))
+    return true
+  }
+  if (target.matches('[data-ov-fields=reset]')) {
+    state.meta = Object.fromEntries(Object.entries(state.meta).map(([c, m]) => [c, { ...m, label: undefined }]))
+    return true
+  }
+  return false
+}
+
+function defaultTitle(fields: OverlayFieldMap): string[] {
+  return [fields.name ?? fields.category, fields.time].filter((value): value is string => !!value)
+}
+
+/** Pre-filled field settings handed to an import dialog. */
+export type FieldPreset = {
+  meta?: Record<string, OverlayFieldMeta>
+  titleColumns?: string[]
+  fields?: OverlayFieldMap
+  descriptions?: FieldDescriptions
+  source?: string
+}
+
+/** Switches a new layer starts with (from the extension settings). */
+export type NewLayerDefaults = { visible: boolean; ai: boolean }
 
 /** Text for a range input: whole-unit dates (end shown inclusive). */
 export function rangeInputs(range: OverlayTimeSpan): [string, string] {
@@ -113,12 +196,20 @@ export function fileFieldsDialog(host: HTMLElement, options: {
   fileName: string
   bytes: number
   spec?: OverlaySpec
+  preset?: FieldPreset
+  defaults?: NewLayerDefaults
 }): Promise<OverlaySpec | null> {
   const { table } = options
   const editing = !!options.spec
+  const preset = options.preset
   const detected = editing ? { fields: options.spec!.fields } : detectFields(table.columns, table.rows)
-  const stats = new Map(columnStats(table.columns, table.rows).map((s) => [s.column, s]))
-  let fields: OverlayFieldMap = { ...detected.fields }
+  const samples = samplesOf(columnStats(table.columns, table.rows))
+  let fields: OverlayFieldMap = { ...detected.fields, ...(editing ? {} : preset?.fields) }
+  const state: FieldState = {
+    meta: options.spec?.fieldMeta ?? applyDescriptions(preset?.meta, preset?.descriptions ?? {}),
+    titleColumns: options.spec?.titleColumns ?? preset?.titleColumns ?? defaultTitle(fields),
+  }
+  const source = options.spec?.fieldSource ?? preset?.source
   let range: OverlayTimeSpan | undefined = options.spec?.timeRange
   let rangeTouched = editing
   const dialog = openDialog(host, editing ? '列的用途' : '导入叠加层', true)
@@ -141,11 +232,11 @@ export function fileFieldsDialog(host: HTMLElement, options: {
         <p class="tm-ov-muted">文件 ${esc(options.fileName)} · ${records.length.toLocaleString()} 行 · ${table.columns.length} 列${table.errors.length ? ` · ${table.errors.length} 处读取提示` : ''}</p>
         ${geo ? `<p>位置：用 GeoJSON 自带的几何 · ${located.toLocaleString()} 行可用 · ${(records.length - located).toLocaleString()} 行没有几何</p>` : `
         <div class="tm-ov-grid">
-          ${FIELD_LABELS.slice(0, 3).map(([field, label]) => `<label>${label}<select data-ov-field="${field}">${columnOptions(table.columns, fields[field], stats)}</select></label>`).join('')}
+          ${FIELD_LABELS.slice(0, 3).map(([field, label]) => `<label>${label}<select data-ov-field="${field}">${columnOptions(table.columns, fields[field], samples, '（不用）', state.meta)}</select></label>`).join('')}
         </div>
         <p>${located.toLocaleString()} 行可用 · ${(records.length - located).toLocaleString()} 行缺坐标（照样保存，只是不画）</p>`}
         <div class="tm-ov-grid">
-          ${FIELD_LABELS.slice(3).map(([field, label]) => `<label>${label}<select data-ov-field="${field}">${columnOptions(table.columns, fields[field], stats)}</select></label>`).join('')}
+          ${FIELD_LABELS.slice(3).map(([field, label]) => `<label>${label}<select data-ov-field="${field}">${columnOptions(table.columns, fields[field], samples, '（不用）', state.meta)}</select></label>`).join('')}
         </div>
         ${fields.time ? `
           <div class="tm-ov-time-preview">${bars(histogram(spans, range))}</div>
@@ -154,6 +245,7 @@ export function fileFieldsDialog(host: HTMLElement, options: {
             <label>止<input data-ov-range="end" value="${esc(to)}"></label>
           </div>
           <p class="tm-ov-muted">范围外 ${outside.toLocaleString()} 行 · 读不出时间 ${noTime.toLocaleString()} 行（都照样保存，数据表里能看到，只是不随时间轴出现）</p>` : '<p class="tm-ov-muted">没选时间列：这一层不随时间变，不出现时间轴。</p>'}
+        ${fieldsSection(table.columns, state.meta, state.titleColumns, samples, source)}
         <div class="tm-ov-row">显示 ${modePills(mode)}</div>
         <label class="tm-ov-wide">名称<input data-ov-name value="${esc(name)}"></label>
         ${records.length > 200_000 ? '<p class="tm-ov-warn">行数多，地图可能变慢；仍可导入。</p>' : ''}
@@ -174,11 +266,15 @@ export function fileFieldsDialog(host: HTMLElement, options: {
         const parsed = parseRangeInputs(start, end)
         if (parsed) { range = parsed; rangeTouched = true }
         render()
+      } else if (onFieldEvent(target, table.columns, state)) {
+        render()
       }
     })
     dialog.root.addEventListener('click', (event) => {
       const target = event.target as HTMLElement
       if (target.closest('[data-ov-close],[data-ov-cancel]')) finish(null)
+      const fieldButton = target.closest('[data-ov-fields]') as HTMLElement | null
+      if (fieldButton && onFieldEvent(fieldButton, table.columns, state)) { render(); return }
       if (!target.closest('[data-ov-ok]')) return
       const mode = (dialog.body.querySelector<HTMLInputElement>('input[name=ov-mode]:checked')?.value ?? 'heat') as OverlayDisplayMode
       const name = dialog.body.querySelector<HTMLInputElement>('[data-ov-name]')!.value.trim() || options.fileName
@@ -190,10 +286,13 @@ export function fileFieldsDialog(host: HTMLElement, options: {
         source: base?.source ?? { kind: 'file', fileName: options.fileName, type: table.type, bytes: options.bytes },
         columns: table.columns,
         fields: Object.fromEntries(Object.entries(fields).filter(([, value]) => value)) as OverlayFieldMap,
+        fieldMeta: state.meta,
+        titleColumns: state.titleColumns,
+        ...(source ? { fieldSource: source } : {}),
         display: { ...(base?.display ?? DEFAULT_OVERLAY_DISPLAY), mode },
         ...(range ? { timeRange: range } : {}),
-        visible: base?.visible ?? true,
-        ai: base?.ai ?? true,
+        visible: base?.visible ?? options.defaults?.visible ?? true,
+        ai: base?.ai ?? options.defaults?.ai ?? true,
         order: base?.order ?? now,
         rowCount: table.rows.length,
         createdAt: base?.createdAt ?? now,
@@ -204,8 +303,15 @@ export function fileFieldsDialog(host: HTMLElement, options: {
 }
 
 /** Add or edit an online layer (Socrata dataset or generic GeoJSON URL). */
-export function onlineDialog(host: HTMLElement, spec?: OverlaySpec): Promise<OverlaySpec | null> {
+export function onlineDialog(host: HTMLElement, spec?: OverlaySpec, options: {
+  defaults?: NewLayerDefaults
+  /** Settings remembered for the same columns, if any. */
+  findPreset?: (columns: string[]) => Promise<FieldPreset | undefined>
+} = {}): Promise<OverlaySpec | null> {
   const dialog = openDialog(host, spec ? '在线叠加层设置' : '添加在线叠加层', true)
+  const state: FieldState = { meta: spec?.fieldMeta ?? {}, titleColumns: spec?.titleColumns ?? [] }
+  let source = spec?.fieldSource
+  let samples: Samples = new Map()
   let kind: 'socrata' | 'geojson-url' = spec?.source.kind === 'geojson-url' ? 'geojson-url' : 'socrata'
   let description: SocrataDescription | undefined
   let fields: OverlayFieldMap = { ...(spec?.fields ?? {}) }
@@ -224,7 +330,7 @@ export function onlineDialog(host: HTMLElement, spec?: OverlaySpec): Promise<Ove
       const [from, to] = range ? rangeInputs(range) : ['', '']
       const columns = description?.columns.map((c) => c.fieldName) ?? spec?.columns ?? []
       const pick = (field: keyof OverlayFieldMap, label: string, list: string[]) =>
-        `<label>${label}<select data-ov-field="${field}">${columnOptions(list.length ? list : columns, fields[field])}</select></label>`
+        `<label>${label}<select data-ov-field="${field}">${columnOptions(list.length ? list : columns, fields[field], samples, '（不用）', state.meta)}</select></label>`
       dialog.body.innerHTML = `
         <div class="tm-ov-row">类型
           <label class="tm-ov-pill"><input type="radio" name="ov-kind" value="socrata"${kind === 'socrata' ? ' checked' : ''}${spec ? ' disabled' : ''}> Socrata 数据集</label>
@@ -235,7 +341,7 @@ export function onlineDialog(host: HTMLElement, spec?: OverlaySpec): Promise<Ove
           ${spec ? '' : '<button type="button" data-ov-describe>读取数据集</button>'}
           ${description ? `<p>读到：${esc(description.title)}${description.rowCount ? ` · 约 ${description.rowCount.toLocaleString()} 条` : ''}${description.attribution ? ` · 来源 ${esc(description.attribution)}` : ''}</p>` : ''}
           ${description || spec ? `<div class="tm-ov-grid">
-            <label>位置列<select data-ov-point>${columnOptions(description?.pointColumns.length ? description.pointColumns : columns, pointColumn, undefined, '（选择）')}</select></label>
+            <label>位置列<select data-ov-point>${columnOptions(description?.pointColumns.length ? description.pointColumns : columns, pointColumn, samples, '（选择）', state.meta)}</select></label>
             ${pick('time', '时间', description?.timeColumns ?? [])}
             ${pick('timeEnd', '结束时间', description?.timeColumns ?? [])}
             ${pick('category', '分类', description?.categoryColumns ?? [])}
@@ -252,6 +358,7 @@ export function onlineDialog(host: HTMLElement, spec?: OverlaySpec): Promise<Ove
         ${fields.time ? `<div class="tm-ov-grid">
           <label>时间范围起<input data-ov-range="start" value="${esc(from)}"></label>
           <label>止<input data-ov-range="end" value="${esc(to)}"></label></div>` : ''}
+        ${columns.length ? fieldsSection(columns, state.meta, state.titleColumns, samples, source) : ''}
         <div class="tm-ov-row">显示 ${modePills(mode)}
           <label>放大到 <select data-ov-minzoom>${[8, 10, 11, 12, 13, 14, 15, 16].map((z) =>
             `<option value="${z}"${z === (spec?.display.minZoom ?? DEFAULT_OVERLAY_DISPLAY.minZoom) ? ' selected' : ''}>${z}</option>`).join('')}</select> 级以上才取数据</label>
@@ -273,6 +380,19 @@ export function onlineDialog(host: HTMLElement, spec?: OverlaySpec): Promise<Ove
           category: description.categoryColumns[0],
           id: description.idColumns[0],
         }
+        const columnNames = description.columns.map((c) => c.fieldName)
+        samples = new Map(description.columns.map((c) => [c.fieldName, c.top]))
+        const remembered = await options.findPreset?.(columnNames)
+        if (remembered) {
+          state.meta = remembered.meta ?? {}
+          state.titleColumns = remembered.titleColumns ?? []
+          fields = { ...fields, ...remembered.fields }
+          source = remembered.source
+        } else {
+          state.meta = applyDescriptions({}, socrataDescriptions(description))
+          source = '数据平台的列说明（Socrata）'
+        }
+        if (!state.titleColumns.length) state.titleColumns = defaultTitle(fields)
         message = ''
         await updateRange()
       } catch (error) {
@@ -320,20 +440,24 @@ export function onlineDialog(host: HTMLElement, spec?: OverlaySpec): Promise<Ove
         if (parsed) range = parsed
         render()
       }
+      const columns = description?.columns.map((c) => c.fieldName) ?? spec?.columns ?? []
+      if (onFieldEvent(target, columns, state)) render()
     })
     dialog.root.addEventListener('click', (event) => {
       const target = event.target as HTMLElement
       if (target.closest('[data-ov-close],[data-ov-cancel]')) { finish(null); return }
       if (target.closest('[data-ov-describe]')) { void describe(); return }
+      const fieldButton = target.closest('[data-ov-fields]') as HTMLElement | null
+      if (fieldButton && onFieldEvent(fieldButton, description?.columns.map((c) => c.fieldName) ?? spec?.columns ?? [], state)) { render(); return }
       if (!target.closest('[data-ov-ok]')) return
       const mode = (dialog.body.querySelector<HTMLInputElement>('input[name=ov-mode]:checked')?.value ?? 'heat') as OverlayDisplayMode
       const minZoom = Number(value('[data-ov-minzoom]')) || DEFAULT_OVERLAY_DISPLAY.minZoom
       const now = Date.now()
-      let source: OverlaySpec['source']
+      let dataSource: OverlaySpec['source']
       if (kind === 'socrata') {
         const base = spec?.source.kind === 'socrata' ? spec.source : description
         if (!base || !pointColumn) { message = '先读取数据集并选好位置列'; render(); return }
-        source = {
+        dataSource = {
           kind: 'socrata',
           domain: base.domain,
           datasetId: base.datasetId,
@@ -344,18 +468,21 @@ export function onlineDialog(host: HTMLElement, spec?: OverlaySpec): Promise<Ove
       } else {
         const text = value('[data-ov-template]')
         if (!/^https?:\/\//.test(text)) { message = '网址模板要以 http:// 或 https:// 开头'; render(); return }
-        source = { kind: 'geojson-url', template: text }
+        dataSource = { kind: 'geojson-url', template: text }
       }
       finish({
         id: spec?.id ?? newOverlayId(),
         name: value('[data-ov-name]') || description?.title || '在线叠加层',
-        source,
+        source: dataSource,
         columns: description?.columns.map((c) => c.fieldName) ?? spec?.columns ?? [],
         fields: Object.fromEntries(Object.entries(fields).filter(([, v]) => v)) as OverlayFieldMap,
+        fieldMeta: state.meta,
+        titleColumns: state.titleColumns.length ? state.titleColumns : defaultTitle(fields),
+        ...(source ? { fieldSource: source } : {}),
         display: { ...(spec?.display ?? DEFAULT_OVERLAY_DISPLAY), mode, minZoom },
         ...(fields.time && range ? { timeRange: range } : {}),
-        visible: spec?.visible ?? true,
-        ai: spec?.ai ?? true,
+        visible: spec?.visible ?? options.defaults?.visible ?? true,
+        ai: spec?.ai ?? options.defaults?.ai ?? true,
         order: spec?.order ?? now,
         ...(description?.rowCount ? { rowCount: description.rowCount } : spec?.rowCount ? { rowCount: spec.rowCount } : {}),
         createdAt: spec?.createdAt ?? now,
@@ -393,9 +520,9 @@ export function tableDialog(host: HTMLElement, spec: OverlaySpec, records: Overl
         <button type="button" data-ov-page="-1"${page ? '' : ' disabled'}>上一页</button>
         <button type="button" data-ov-page="1"${page < pages - 1 ? '' : ' disabled'}>下一页</button>
       </div>
-      <div class="tm-ov-table-wrap"><table class="tm-ov-table"><thead><tr><th>#</th>${spec.columns.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+      <div class="tm-ov-table-wrap"><table class="tm-ov-table"><thead><tr><th>#</th>${spec.columns.map((c) => `<th title="${esc(c)}">${esc(fieldLabel(spec, c))}</th>`).join('')}</tr></thead>
       <tbody>${slice.map((record) => `<tr data-ov-key="${esc(record.key)}"${record.geometry ? '' : ' class="nolocation"'}><td>${record.row ?? ''}</td>${spec.columns.map((c) =>
-        `<td>${esc(typeof record.props[c] === 'object' ? JSON.stringify(record.props[c]) : record.props[c])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
+        `<td>${esc(displayValue(record.props[c]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`
   }
   render()
   dialog.root.addEventListener('change', (event) => {
@@ -423,4 +550,3 @@ export function tableDialog(host: HTMLElement, spec: OverlaySpec, records: Overl
   })
 }
 
-export { recordLabel }

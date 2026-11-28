@@ -1,17 +1,18 @@
 /**
- * The overlay part of the AI scene block. One format for every layer:
- *   - points around me (count, by category, nearest few),
- *   - shapes containing me and lines near me,
- *   - records the user ticked "给 AI".
- * Online counts come from the service; when they are not available the text says so
- * instead of inventing numbers.
+ * Overlay lines for the AI scene block. Overlay records are treated like nearby places:
+ * they use the real map's nearby radius and itinerary corridor, and each layer gets its
+ * own small section with its own limit (the layer's own setting, else the real map's).
+ * Online counts come from the service; when they are not available the text says so.
  */
 import { SCENE_HEADER, worldCoords } from './context'
 import { formatDistance } from './geo'
 import { isEmptyValue } from './overlay-detect'
-import { countBy, linesWithin, pointsWithin, recordLabel, shapesContaining, topCategories, type LatLng } from './overlay-query'
+import { fieldLabel, recordTitle, shownFields } from './overlay-fields'
+import { countBy, linesWithin, pointsWithin, shapesContaining, topCategories, type LatLng } from './overlay-query'
 import type { NearbyResult } from './overlay-sources'
-import type { OverlayAIMode, OverlayRecord, OverlaySpec } from './overlay-types'
+import type { OverlayRecord, OverlaySpec } from './overlay-types'
+import type { RoutePoi } from './types'
+import { assignRoutePoisToSteps } from './poi'
 
 export const CATEGORY_MAX = 8
 
@@ -24,103 +25,123 @@ export type OverlayLayerContext = {
   nearby?: NearbyResult | 'loading' | 'unavailable'
 }
 
-export type OverlayContextInput = {
-  /** Current time window label, when a time bar is shown. */
-  timeLabel?: string
-  center: LatLng | null
-  radiusM: number
-  nearestMax: number
-  layers: OverlayLayerContext[]
-  picks: Array<{ layer: string; label: string; props: Record<string, unknown>; note?: string }>
-}
+export type OverlayLimits = { nearbyMax: number; routeMax: number }
 
 const clean = (value: unknown) => String(value).replace(/\s+/g, ' ').trim()
+
+function header(spec: OverlaySpec, timeLabel?: string): string {
+  return `[Overlay: ${clean(spec.name)}${timeLabel && spec.fields.time ? ` · ${timeLabel}` : ''}]`
+}
 
 function hasPoints(records: OverlayRecord[]): boolean {
   return records.some((record) => record.geometry?.type === 'Point' || record.geometry?.type === 'MultiPoint')
 }
 
-function timeText(spec: OverlaySpec, record: OverlayRecord): string {
-  const raw = spec.fields.time ? record.props[spec.fields.time] : undefined
-  if (isEmptyValue(raw)) return ''
-  const text = clean(raw)
-  return /^\d{4}-\d{2}-\d{2}T00:00:00/.test(text) ? text.slice(0, 10) : text
+/** One record as a list line: title, the columns ticked for lists, then distance. */
+export function recordLine(spec: OverlaySpec, record: OverlayRecord, tail: string): string {
+  const extra = shownFields(spec, record.props, 'list').map(([label, value]) => `${label} ${value}`)
+  return [recordTitle(spec, record), ...extra, tail].filter(Boolean).map(clean).join(' · ')
 }
 
-function layerLines(layer: OverlayLayerContext, input: OverlayContextInput): string[] {
-  const { spec, records } = layer
-  const kind = layer.online ? 'online' : spec.display.mode === 'shape' ? 'shapes' : 'points'
-  const head = `- ${clean(spec.name)} (${kind}${input.timeLabel && spec.fields.time ? `, ${input.timeLabel}` : ''})`
-  const center = input.center
-  if (!center) return [`${head}: ${records.length} records shown (no position set)`]
+function categoryLine(spec: OverlaySpec, counts: Array<[string, number]>, indent: string): string | undefined {
+  if (!spec.fields.category || !counts.length) return undefined
+  const { top, other } = topCategories(counts, CATEGORY_MAX)
+  return `${indent}by ${clean(fieldLabel(spec, spec.fields.category))}: ${top.map(([name, n]) => `${clean(name)} ${n}`).join(' · ')}${other ? ` · other ${other}` : ''}`
+}
+
+/** Sections that go right after the real map's nearby places. */
+export function overlayNearbyLines(layers: OverlayLayerContext[], center: LatLng | null, radiusM: number, limits: OverlayLimits, timeLabel?: string): string[] {
   const lines: string[] = []
-  const radius = formatDistance(input.radiusM)
-  if (layer.online || hasPoints(records)) {
-    const near = pointsWithin(records, center, input.radiusM)
-    let total: string
-    let categories: Array<[string, number]>
-    if (layer.online && layer.nearby !== undefined && typeof layer.nearby === 'object') {
-      total = String(layer.nearby.total)
-      categories = layer.nearby.byCategory
-    } else if (layer.online && (layer.nearby === 'loading' || layer.nearby === 'unavailable')) {
-      total = layer.nearby === 'loading' ? '(online data loading)' : '(online data unavailable)'
-      categories = []
-    } else {
-      total = String(near.length)
-      categories = countBy(near.map((item) => item.record), spec.fields.category)
+  for (const layer of layers) {
+    const { spec, records } = layer
+    const head = header(spec, timeLabel)
+    if (!center) { lines.push(`${head} ${records.length} records shown (no position set)`); continue }
+    const max = spec.display.nearbyMax ?? limits.nearbyMax
+    const radius = formatDistance(radiusM)
+    let wrote = false
+    if (layer.online || hasPoints(records)) {
+      const near = pointsWithin(records, center, radiusM)
+      let total: string
+      let counts: Array<[string, number]>
+      if (layer.online && layer.nearby && typeof layer.nearby === 'object') {
+        total = `${layer.nearby.total} records`
+        counts = layer.nearby.byCategory
+      } else if (layer.online && layer.nearby) {
+        total = layer.nearby === 'loading' ? '(online data loading)' : '(online data unavailable)'
+        counts = []
+      } else {
+        total = `${near.length} records`
+        counts = countBy(near.map((item) => item.record), spec.fields.category)
+      }
+      lines.push(`${head} within ${radius}: ${total}`)
+      const byCategory = categoryLine(spec, counts, '  ')
+      if (byCategory) lines.push(byCategory)
+      for (const { record, distance, direction } of near.slice(0, max)) {
+        lines.push(`- ${recordLine(spec, record, `${formatDistance(distance)} · ${direction}`)}`)
+      }
+      wrote = true
     }
-    lines.push(`${head}: within ${radius}: ${total}${/^\d+$/.test(total) ? ' records' : ''}`)
-    if (spec.fields.category && categories.length) {
-      const { top, other } = topCategories(categories, CATEGORY_MAX)
-      lines.push(`    by ${clean(spec.fields.category)}: ${top.map(([name, n]) => `${clean(name)} ${n}`).join(' · ')}${other ? ` · other ${other}` : ''}`)
-    }
-    const nearest = near.slice(0, input.nearestMax)
-    if (nearest.length) {
-      lines.push(`    nearest: ${nearest.map(({ record, distance, direction }) =>
-        [recordLabel(spec, record), timeText(spec, record), `${formatDistance(distance)} ${direction}`].filter(Boolean).map(clean).join(' · ')).join('; ')}`)
-    }
-  }
-  const inside = shapesContaining(records, center)
-  const nearLines = linesWithin(records, center, input.radiusM)
-  if (inside.length || nearLines.length) {
-    const parts: string[] = []
-    if (inside.length) parts.push(`inside: ${inside.map((record) => clean(recordLabel(spec, record))).join(', ')}`)
+    const inside = shapesContaining(records, center)
+    const nearLines = linesWithin(records, center, radiusM)
+    if (inside.length) lines.push(`${wrote ? '  ' : `${head} `}inside: ${inside.map((record) => clean(recordTitle(spec, record))).join(', ')}`)
     if (nearLines.length) {
-      parts.push(`lines nearby: ${nearLines.slice(0, input.nearestMax).map(({ record, distance }) =>
-        `${clean(recordLabel(spec, record))} ${formatDistance(distance)}`).join('; ')}`)
+      lines.push(`${wrote || inside.length ? '  ' : `${head} `}lines within ${radius}: ${nearLines.slice(0, max).map(({ record, distance }) =>
+        `${clean(recordTitle(spec, record))} ${formatDistance(distance)}`).join('; ')}`)
     }
-    lines.push(lines.length ? `    ${parts.join('; ')}` : `${head}: ${parts.join('; ')}`)
+    if (!wrote && !inside.length && !nearLines.length) lines.push(`${head} nothing within ${radius}`)
   }
-  if (!lines.length) lines.push(`${head}: nothing within ${radius}`)
   return lines
 }
 
-export function buildOverlayContext(input: OverlayContextInput): string {
-  if (!input.layers.length && !input.picks.length) return ''
-  const lines = [`[Overlays${input.timeLabel ? ` · ${input.timeLabel}` : ''}]`]
-  for (const layer of input.layers) lines.push(...layerLines(layer, input))
-  if (input.picks.length) {
-    lines.push('Selected overlay records:')
-    for (const pick of input.picks) {
-      const fields = Object.entries(pick.props)
-        .filter(([, value]) => !isEmptyValue(value) && typeof value !== 'object')
-        .map(([name, value]) => `${clean(name)}=${clean(value)}`)
-      lines.push(`- ${clean(pick.layer)} · ${clean(pick.label)}: ${fields.join('; ')}`)
-      if (pick.note?.trim()) lines.push(`  Note: ${pick.note.trim()}`)
+/** Section for one itinerary leg: overlay records inside the leg's corridor, nearest first. */
+export function overlayLegLines(layers: OverlayLayerContext[], path: Array<[number, number]>, corridorM: number, limits: OverlayLimits): string[] {
+  if (path.length < 2) return []
+  const lines: string[] = []
+  for (const { spec, records } of layers) {
+    const points: RoutePoi[] = records.flatMap((record) => {
+      const geometry = record.geometry
+      if (geometry?.type !== 'Point') return []
+      return [{ id: record.key, name: recordTitle(spec, record), lng: geometry.coordinates[0], lat: geometry.coordinates[1] }]
+    })
+    if (!points.length) continue
+    const byDistance: RoutePoi[][] = [[]]
+    assignRoutePoisToSteps([{ coordinates: path }], points, corridorM, byDistance)
+    const along = byDistance[0] ?? []
+    if (!along.length) continue
+    const byKey = new Map(records.map((record) => [record.key, record]))
+    lines.push(`   ${header(spec)} along this leg: ${along.length} records`)
+    const byCategory = categoryLine(spec, countBy(along.map((item) => byKey.get(item.id)!), spec.fields.category), '     ')
+    if (byCategory) lines.push(byCategory)
+    for (const item of along.slice(0, spec.display.routeMax ?? limits.routeMax)) {
+      const record = byKey.get(item.id)!
+      lines.push(`   - ${recordLine(spec, record, item.distanceM == null ? '' : `${formatDistance(item.distanceM)} from route`)}`)
     }
   }
-  return lines.join('\n')
+  return lines
+}
+
+export type OverlayPickContext = { layer: OverlaySpec; label: string; props: Record<string, unknown>; note?: string }
+
+/** Records the user ticked "give to AI": their columns ticked for the AI, plus the note. */
+export function overlayPickLines(picks: OverlayPickContext[]): string[] {
+  if (!picks.length) return []
+  const lines = ['Selected overlay records:']
+  for (const pick of picks) {
+    const fields = shownFields(pick.layer, pick.props, 'ai').map(([label, value]) => `${clean(label)}=${clean(value)}`)
+    lines.push(`- ${clean(pick.layer.name)} · ${clean(pick.label)}: ${fields.join('; ')}`)
+    if (pick.note?.trim()) lines.push(`  Note: ${pick.note.trim()}`)
+  }
+  return lines
 }
 
 /**
- * Combine with the real-map block. Overlays belong to the real-map context: callers only
- * use this when the real-map context is switched on.
+ * The block used when the real map itself is not sent to the AI: position plus overlay
+ * sections, or nothing when there are no overlay lines.
  */
-export function composeRealContext(mode: OverlayAIMode, real: string, overlay: string, position: LatLng | null): string {
-  if (mode === 'none' || !overlay.trim()) return real
-  if (mode === 'both') return [real.trim(), overlay.trim()].filter(Boolean).join('\n\n')
-  const lines = [SCENE_HEADER]
-  if (position) lines.push(`My position: ${worldCoords(position)}`)
-  lines.push(overlay.trim())
-  return lines.join('\n')
+export function overlayOnlyBlock(position: LatLng | null, lines: string[]): string {
+  const content = lines.filter((line) => line.trim())
+  if (!content.length) return ''
+  return [SCENE_HEADER, ...(position ? [`My position: ${worldCoords(position)}`] : []), ...content, '[/SCENE MAP]'].join('\n')
 }
+
+export { isEmptyValue }
