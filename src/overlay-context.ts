@@ -7,7 +7,8 @@
 import { SCENE_HEADER, worldCoords } from './context'
 import { formatDistance } from './geo'
 import { isEmptyValue } from './overlay-detect'
-import { fieldLabel, recordTitle, shownFields } from './overlay-fields'
+import { fieldLabel, fillTemplate, recordTitle, shownFields } from './overlay-fields'
+import { layerHasTime } from './overlay-time'
 import { countBy, linesWithin, pointsWithin, shapesContaining, topCategories, type LatLng } from './overlay-query'
 import type { NearbyResult } from './overlay-sources'
 import type { OverlayRecord, OverlaySpec } from './overlay-types'
@@ -30,7 +31,7 @@ export type OverlayLimits = { nearbyMax: number; routeMax: number }
 const clean = (value: unknown) => String(value).replace(/\s+/g, ' ').trim()
 
 function header(spec: OverlaySpec, timeLabel?: string): string {
-  return `[Overlay: ${clean(spec.name)}${timeLabel && spec.fields.time ? ` · ${timeLabel}` : ''}]`
+  return `[Overlay: ${clean(spec.name)}${timeLabel && layerHasTime(spec) ? ` · ${timeLabel}` : ''}]`
 }
 
 function hasPoints(records: OverlayRecord[]): boolean {
@@ -39,6 +40,8 @@ function hasPoints(records: OverlayRecord[]): boolean {
 
 /** One record as a list line: title, the columns ticked for lists, then distance. */
 export function recordLine(spec: OverlaySpec, record: OverlayRecord, tail: string): string {
+  const templated = spec.templates?.ai ? fillTemplate(spec.templates.ai, record.props) : ''
+  if (templated) return [templated, tail].filter(Boolean).map(clean).join(' · ')
   const extra = shownFields(spec, record.props, 'list').map(([label, value]) => `${label} ${value}`)
   return [recordTitle(spec, record), ...extra, tail].filter(Boolean).map(clean).join(' · ')
 }

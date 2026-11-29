@@ -75,24 +75,41 @@ test('time cells: dates, date-times, months, years, negative years; ids are not 
   near(both.end, time.decimalYear(1860, 7))
 })
 
-test('drag unit follows the span; slider index and cursor round-trip', () => {
+test('drag step is picked from the span length; positions tile the range', () => {
   const years = { start: 2022, end: 2025 }
   const months = { start: 2026, end: time.decimalYear(2026, 10) }
   const days = { start: time.decimalYear(2026, 3), end: time.decimalYear(2026, 4) }
-  assert.equal(time.unitForRange(years), 'year')
-  assert.equal(time.unitForRange(months), 'month')
-  assert.equal(time.unitForRange(days), 'day')
-  assert.equal(time.unitCount(years, 'year'), 3)
-  assert.equal(time.unitCount(months, 'month'), 9)
-  assert.equal(time.unitCount(days, 'day'), 31)
-  // Dragging by year keeps the month and day the user picked.
-  assert.deepEqual(time.cursorAtIndex(1, 'year', years, { year: 2022, month: 7, day: 4 }), { year: 2023, month: 7, day: 4 })
-  assert.deepEqual(time.cursorAtIndex(2, 'month', months, { year: 2026, month: 1, day: 31 }), { year: 2026, month: 3, day: 31 })
-  assert.deepEqual(time.cursorAtIndex(1, 'month', months, { year: 2026, month: 1, day: 31 }), { year: 2026, month: 2, day: 28 })
-  assert.deepEqual(time.cursorAtIndex(30, 'day', days), { year: 2026, month: 3, day: 31 })
-  for (const [range, unit, index] of [[years, 'year', 2], [months, 'month', 5], [days, 'day', 17]]) {
-    assert.equal(time.cursorIndex(time.cursorAtIndex(index, unit, range), unit, range), index)
+  const history = { start: 1453, end: 1946 }
+  const ancient = { start: -999, end: 2001 }
+  assert.deepEqual(time.stepForRange(years), { unit: 'day', n: 7 })
+  assert.deepEqual(time.stepForRange(months), { unit: 'day', n: 2 })
+  assert.deepEqual(time.stepForRange(days), { unit: 'day', n: 1 })
+  assert.deepEqual(time.stepForRange(history), { unit: 'year', n: 5 })
+  assert.deepEqual(time.stepForRange(ancient), { unit: 'year', n: 20 })
+  assert.deepEqual(time.stepForRange({ start: 1900, end: 1920 }), { unit: 'month', n: 3 })
+  assert.equal(time.stepLabel({ unit: 'day', n: 7 }), '1 周')
+  for (const range of [years, months, days, history, ancient]) {
+    const positions = time.stepPositions(range, time.stepForRange(range))
+    assert.ok(positions.length >= 30 && positions.length <= 200, `${positions.length} steps`)
+    // Each position runs up to the next; together they cover the whole range once.
+    const spans = positions.map((p) => time.cursorSpan(p))
+    near(spans[0].start, range.start)
+    near(spans.at(-1).end, range.end)
+    for (let i = 1; i < spans.length; i++) near(spans[i].start, spans[i - 1].end)
+    positions.forEach((p, i) => assert.equal(time.positionIndex(positions, p), i))
   }
+  // Whole steps after the first: years divisible by 5, the first one shorter.
+  const centuries = time.stepPositions(history, { unit: 'year', n: 5 })
+  assert.deepEqual(centuries.slice(0, 3), [{ year: 1453, span: 2 }, { year: 1455, span: 5 }, { year: 1460, span: 5 }])
+  assert.equal(time.cursorLabel(centuries[1]), '1455～1459')
+  assert.equal(time.cursorLabel({ year: -9, span: 10 }), '10 BCE～1 BCE')
+  const weeks = time.stepPositions(years, { unit: 'day', n: 7 })
+  assert.deepEqual(weeks[1], { year: 2022, month: 1, day: 8, span: 7 })
+  assert.equal(time.cursorLabel(weeks[0]), '2022-01-01～2022-01-07')
+  assert.ok(time.overlaps(time.parseTimeValue('2022-01-07'), time.cursorSpan(weeks[0])))
+  assert.ok(!time.overlaps(time.parseTimeValue('2022-01-08'), time.cursorSpan(weeks[0])))
+  // A typed date between positions sits on the position before it.
+  assert.equal(time.positionIndex(weeks, { year: 2022, month: 1, day: 10 }), 1)
   // The window is the finest level filled in.
   const year = time.cursorSpan({ year: 2023 })
   const month = time.cursorSpan({ year: 2023, month: 7 })

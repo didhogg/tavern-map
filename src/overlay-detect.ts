@@ -62,6 +62,8 @@ export type ColumnStats = {
   lngRatio: number
   numberRatio: number
   timeRatio: number
+  /** Share of whole numbers that could be years (-9999..9999). */
+  yearRatio: number
   wktRatio: number
   unique: boolean
 }
@@ -70,7 +72,7 @@ const DISTINCT_CAP = 1000
 
 export function columnStats(columns: string[], rows: Array<Record<string, unknown>>): ColumnStats[] {
   return columns.map((column) => {
-    let filled = 0, lat = 0, lng = 0, numbers = 0, zeros = 0, times = 0, wkt = 0
+    let filled = 0, lat = 0, lng = 0, numbers = 0, zeros = 0, times = 0, years = 0, wkt = 0
     const distinct = new Set<string>()
     let capped = false
     const samples: string[] = []
@@ -90,6 +92,7 @@ export function columnStats(columns: string[], rows: Array<Record<string, unknow
         if (number === 0) zeros += 1
         if (number >= -90 && number <= 90 && number !== 0) lat += 1
         if (number >= -180 && number <= 180 && number !== 0) lng += 1
+        if (Number.isInteger(number) && number >= -9999 && number <= 9999) years += 1
       }
       if (number === null && parseTimeValue(value)) times += 1
       if (parseWktPoint(value)) wkt += 1
@@ -107,6 +110,7 @@ export function columnStats(columns: string[], rows: Array<Record<string, unknow
       lngRatio: coordRatio(lng),
       numberRatio: ratio(numbers),
       timeRatio: ratio(times),
+      yearRatio: ratio(years),
       wktRatio: ratio(wkt),
       unique: !capped ? distinct.size === filled && filled === rows.length : false,
     }
@@ -124,13 +128,20 @@ type Rule = {
 }
 
 const MOSTLY = 0.9
+const datedOrYears = (s: ColumnStats) => s.filled > 0 && (s.timeRatio >= MOSTLY || s.yearRatio >= MOSTLY)
 
 /** The detection registry. Order matters only for tie-breaking within one field. */
 export const FIELD_RULES: Rule[] = [
   { field: 'lat', names: /^(lat|latitude|y|纬度|緯度)$|(^|_)(lat|latitude)($|_)/i, accept: (s) => s.filled > 0 && s.latRatio >= MOSTLY },
   { field: 'lng', names: /^(lon|lng|long|longitude|x|经度|經度)$|(^|_)(lon|lng|longitude)($|_)/i, accept: (s) => s.filled > 0 && s.lngRatio >= MOSTLY },
   { field: 'wkt', names: /geom|geometry|the_geom|geocoded|wkt|location|point/i, accept: (s) => s.filled > 0 && s.wktRatio >= MOSTLY, contentOnly: true },
-  { field: 'time', names: /date|time|_dt$|^dt$|year|day|month|日期|时间|時間|年份|年/i, accept: (s) => s.filled > 0 && s.timeRatio >= MOSTLY, contentOnly: true },
+  // Time: a start-like name wins over any other date column; an end-like one becomes the end
+  // column. Only start/end-named columns may hold plain whole years (KML "0725"): a column such
+  // as POP_YEAR (year of an estimate) must not turn a layer into a time layer by itself.
+  { field: 'time', names: /(^|[._\s-])(start|begin|from|since)($|[._\s-]|date|time|year)|起始|开始|開始|始/i, accept: datedOrYears },
+  { field: 'time', names: /date|time|_dt$|^dt$|year|day|month|日期|时间|時間|年份|年/i, accept: (s) => s.filled > 0 && s.timeRatio >= MOSTLY },
+  { field: 'time', accept: (s) => s.filled > 0 && s.timeRatio >= MOSTLY, contentOnly: true },
+  { field: 'timeEnd', names: /(^|[._\s-])(end|until|till|to)($|[._\s-]|date|time|year)|结束|結束|终止|止/i, accept: datedOrYears },
   { field: 'name', names: /^(name|title|label|名称|名字|名稱|标题)$/i, accept: (s) => s.filled > 0 },
   { field: 'category', names: /type|category|class|kind|desc|flag|status|类|類|类型|分类/i, accept: (s) => !s.distinctCapped && s.distinct >= 2 && s.distinct <= 200 && s.numberRatio < MOSTLY, contentOnly: true },
   { field: 'id', names: /(^|_)(id|key|num|uid|code)($|_)|编号|編號/i, accept: (s) => s.unique, contentOnly: true },
@@ -141,7 +152,9 @@ export function detectFields(columns: string[], rows: Array<Record<string, unkno
   const fields: OverlayFieldMap = {}
   const used = new Set<string>()
   for (const rule of FIELD_RULES) {
+    if (fields[rule.field]) continue
     if (rule.field === 'wkt' && fields.lat && fields.lng) continue
+    if (rule.field === 'timeEnd' && !fields.time) continue
     const byName = stats.find((s) => !used.has(s.column) && rule.names?.test(s.column) && rule.accept(s, rows.length))
     const byContent = rule.contentOnly ? stats.find((s) => !used.has(s.column) && rule.accept(s, rows.length)) : undefined
     const chosen = byName ?? byContent

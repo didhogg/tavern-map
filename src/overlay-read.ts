@@ -1,15 +1,23 @@
 /**
  * Read a local overlay file into rows. CSV goes through Papa Parse (quoted commas and
- * newlines, delimiter sniffing); GeoJSON is read as-is. Every column and row is kept.
+ * newlines, delimiter sniffing); GeoJSON is read as-is; every other format goes through the
+ * format registry (overlay-formats.ts) and arrives as GeoJSON features. Every column and row
+ * is kept.
  */
 import Papa from 'papaparse'
 import type { Feature, Geometry } from 'geojson'
 import { pointOf } from './overlay-detect'
-import { recordTime } from './overlay-time'
-import type { OverlayFieldMap, OverlayRecord } from './overlay-types'
+import { detectFormat, flattenProps, formatById } from './overlay-formats'
+import { recordTimeFor } from './overlay-time'
+import type { OverlayFieldMap, OverlayRecord, OverlayTimeConfig } from './overlay-types'
 
 export type ParsedTable = {
+  /** 'csv': rows with coordinate columns; 'geojson': rows that carry their own geometry. */
   type: 'csv' | 'geojson'
+  /** Format id from the registry ('csv', 'geojson', 'kml', 'shapefile', …). */
+  format?: string
+  /** Which layer of a multi-layer file (TopoJSON object, shapefile in a zip). */
+  part?: string
   columns: string[]
   rows: Array<Record<string, unknown>>
   /** GeoJSON only: the geometry of each row. */
@@ -60,6 +68,18 @@ export function parseCsvText(text: string, options: ReadOptions = {}): Promise<P
   })
 }
 
+/** Features to a table; columns in first-seen order. */
+export function featuresTable(features: Feature[], extra: Pick<ParsedTable, 'format' | 'part'> = {}, flatten = false): ParsedTable {
+  const columns: string[] = []
+  const seen = new Set<string>()
+  const rows = features.map((feature) => {
+    const props = flatten ? flattenProps(feature.properties) : ({ ...(feature.properties ?? {}) } as Record<string, unknown>)
+    for (const key of Object.keys(props)) if (!seen.has(key)) { seen.add(key); columns.push(key) }
+    return props
+  })
+  return { type: 'geojson', ...extra, columns, rows, geometries: features.map((feature) => feature.geometry ?? null), errors: [] }
+}
+
 export function parseGeoJsonText(text: string): ParsedTable {
   const data = JSON.parse(text) as unknown
   const features: Feature[] = Array.isArray(data)
@@ -70,30 +90,41 @@ export function parseGeoJsonText(text: string): ParsedTable {
         ? [data as Feature]
         : []
   if (!features.length && !(data as { type?: string }).type) throw new Error('不是 GeoJSON：没有 FeatureCollection / Feature')
-  const columns: string[] = []
-  const seen = new Set<string>()
-  const rows = features.map((feature) => {
-    const props = { ...(feature.properties ?? {}) } as Record<string, unknown>
-    for (const key of Object.keys(props)) if (!seen.has(key)) { seen.add(key); columns.push(key) }
-    return props
-  })
-  return { type: 'geojson', columns, rows, geometries: features.map((feature) => feature.geometry ?? null), errors: [] }
+  return featuresTable(features, { format: 'geojson' })
 }
 
-export async function readOverlayFile(file: Blob, name: string, options: ReadOptions = {}): Promise<ParsedTable> {
-  const type = overlayFileType(name)
-  const text = await file.text()
+export type FileReadOptions = ReadOptions & {
+  /** Format id stored with the layer; detected from the name and content when missing. */
+  format?: string
+  /** Part of a multi-layer file to return (`readOverlayFile` only). */
+  part?: string
+}
+
+/** Every layer in a file (one for most formats). */
+export async function readOverlayParts(file: Blob, name: string, options: FileReadOptions = {}): Promise<ParsedTable[]> {
+  const format = options.format ?? (await detectFormat(name, file))
   if (options.signal?.aborted) throw new DOMException('已取消', 'AbortError')
-  if (type === 'geojson') return parseGeoJsonText(text)
-  if (type === 'csv') return parseCsvText(text, options)
-  throw new Error(`不支持的文件类型：${name}`)
+  if (format === 'geojson') return [parseGeoJsonText(await file.text())]
+  if (format === 'csv') return [{ ...(await parseCsvText(await file.text(), options)), format: 'csv' }]
+  const entry = format ? formatById(format) : undefined
+  if (!entry) throw new Error(`不支持的文件类型：${name}`)
+  const parts = await entry.parse(file)
+  return parts.map((part) => featuresTable(part.features, { format: entry.id, ...(part.part ? { part: part.part } : {}) }, true))
+}
+
+/** One layer of a file: the stored part, or the first one. */
+export async function readOverlayFile(file: Blob, name: string, options: FileReadOptions = {}): Promise<ParsedTable> {
+  const parts = await readOverlayParts(file, name, options)
+  const table = options.part ? parts.find((item) => item.part === options.part) : parts[0]
+  if (!table) throw new Error(options.part ? `文件里找不到「${options.part}」这一层` : `文件里没有数据：${name}`)
+  return table
 }
 
 /** Turn a parsed table into records using the column roles of a layer. */
-export function tableRecords(table: ParsedTable, fields: OverlayFieldMap): OverlayRecord[] {
+export function tableRecords(table: ParsedTable, fields: OverlayFieldMap, time?: OverlayTimeConfig): OverlayRecord[] {
   return table.rows.map((props, index) => {
     const geometry = table.geometries ? table.geometries[index] : pointOf(props, fields)
-    const time = fields.time ? recordTime(props[fields.time], fields.timeEnd ? props[fields.timeEnd] : undefined) : undefined
-    return { key: `row:${index + 1}`, row: index + 1, props, geometry, ...(time ? { time } : {}) }
+    const span = recordTimeFor({ fields, time }, props)
+    return { key: `row:${index + 1}`, row: index + 1, props, geometry, ...(span ? { time: span } : {}) }
   })
 }

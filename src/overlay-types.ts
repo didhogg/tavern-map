@@ -5,8 +5,36 @@
  */
 import type { Geometry } from 'geojson'
 
-/** Decimal years (astronomical numbering: 0 = 1 BCE). `end` is exclusive. */
-export type OverlayTimeSpan = { start: number; end: number }
+/**
+ * Decimal years (astronomical numbering: 0 = 1 BCE). `end` is exclusive. `approx` marks an
+ * uncertain / approximate date (EDTF `~ ? %` or unspecified digits `18XX`).
+ */
+export type OverlayTimeSpan = { start: number; end: number; approx?: boolean }
+
+/**
+ * How records of a layer get their time (QGIS vector temporal settings):
+ * none – not affected by the time bar; fixed – the whole layer covers one span;
+ * instant – one date column (optionally lasting a fixed duration, or accumulating);
+ * range – start and end columns; start-duration – start column plus a duration column.
+ */
+export type OverlayTimeMode = 'none' | 'fixed' | 'instant' | 'range' | 'start-duration'
+export type OverlayDurationUnit = 'day' | 'month' | 'year'
+
+export type OverlayTimeConfig = {
+  mode: OverlayTimeMode
+  /** fixed: the span of the whole layer. */
+  fixed?: OverlayTimeSpan
+  /** instant: each record lasts this long (unset = its own date precision). */
+  duration?: number
+  /** Unit of `duration` and of the duration column. */
+  durationUnit?: OverlayDurationUnit
+  /** start-duration: the column holding each record's duration. */
+  durationField?: string
+  /** instant: keep showing records once they happened (QGIS "accumulate features"). */
+  accumulate?: boolean
+  /** Records without a time: shown (OGC API Features rule, default) or hidden. */
+  undated?: 'show' | 'hide'
+}
 
 /** Which column plays which role. Every column of the source is kept either way. */
 export type OverlayFieldMap = {
@@ -24,7 +52,9 @@ export type OverlayFieldMap = {
   id?: string
 }
 
-export type OverlayFileSource = { kind: 'file'; fileName: string; type: 'csv' | 'geojson'; bytes: number }
+/** `type` is the format id from the registry (overlay-formats.ts); `part` picks one layer
+ * of a multi-layer file (a TopoJSON object, one shapefile of several in a zip). */
+export type OverlayFileSource = { kind: 'file'; fileName: string; type: string; bytes: number; part?: string }
 export type OverlaySocrataSource = {
   kind: 'socrata'
   domain: string
@@ -54,6 +84,8 @@ export type OverlayDisplay = {
   nearbyMax?: number
   /** Most records listed per itinerary leg; unset = the real map's per-leg limit. */
   routeMax?: number
+  /** Draw each record's title as a map label. */
+  labels?: boolean
 }
 
 /** How one column is shown. The data itself is never changed. */
@@ -86,6 +118,13 @@ export type OverlaySpec = {
   display: OverlayDisplay
   /** Time range shown on the time bar; records outside are kept but not drawn. */
   timeRange?: OverlayTimeSpan
+  /** Time mode (0.14.0). Missing on older layers: worked out from the time columns. */
+  time?: OverlayTimeConfig
+  /**
+   * Text templates with `{column}` placeholders (QGIS display name / uMap popup style):
+   * `title` – a record's title; `ai` – a record's line in nearby / along-route AI lists.
+   */
+  templates?: { title?: string; ai?: string }
   visible: boolean
   ai: boolean
   order: number
@@ -106,8 +145,12 @@ export type OverlayRecord = {
 }
 
 
-/** Time bar cursor. `year` is astronomical; month/day are optional and 1-based. */
-export type OverlayCursor = { year: number; month?: number; day?: number }
+/**
+ * Time bar cursor. `year` is astronomical; month/day are optional and 1-based.
+ * `span` (set by dragging) widens the window to that many units of the finest level,
+ * so one slider step shows the whole stretch up to the next step.
+ */
+export type OverlayCursor = { year: number; month?: number; day?: number; span?: number }
 
 /** A record whose full fields go to the AI. */
 export type OverlayPick = { layerId: string; key: string; label: string; props: Record<string, unknown> }
@@ -156,6 +199,7 @@ export function normalizeOverlayPrefs(value: unknown): OverlayPrefs {
         year: raw.cursor.year,
         ...(Number.isInteger(raw.cursor.month) && raw.cursor.month! >= 1 && raw.cursor.month! <= 12 ? { month: raw.cursor.month } : {}),
         ...(Number.isInteger(raw.cursor.day) && raw.cursor.day! >= 1 && raw.cursor.day! <= 31 ? { day: raw.cursor.day } : {}),
+        ...(Number.isInteger(raw.cursor.span) && raw.cursor.span! > 1 ? { span: raw.cursor.span } : {}),
       }
     : undefined
   const picks = Array.isArray(raw.picks)

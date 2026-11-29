@@ -11,7 +11,9 @@ import {
   autoRangeFromYears,
   calendarSpan,
   dateOfDecimal,
+  layerHasTime,
   overlaps,
+  timeModeOf,
   parseTimeValue,
   unitForRange,
 } from './overlay-time'
@@ -20,6 +22,9 @@ import {
   type OverlayDisplayMode,
   type OverlayFieldMap,
   type OverlayFieldMeta,
+  type OverlayDurationUnit,
+  type OverlayTimeConfig,
+  type OverlayTimeMode,
   type OverlayRecord,
   type OverlaySpec,
   type OverlayTimeSpan,
@@ -190,6 +195,58 @@ const FIELD_LABELS: Array<[keyof OverlayFieldMap, string]> = [
   ['category', '分类'], ['name', '名称'], ['weight', '热力加权'],
 ]
 
+export const TIME_MODES: Array<[OverlayTimeMode, string]> = [
+  ['none', '不受时间轴影响'],
+  ['instant', '按单个日期'],
+  ['range', '开始 + 结束'],
+  ['start-duration', '开始 + 时长'],
+  ['fixed', '整层一个固定时段'],
+]
+const DURATION_UNITS: Array<[OverlayDurationUnit, string]> = [['day', '天'], ['month', '月'], ['year', '年']]
+
+/** Time section of a layer dialog (QGIS vector temporal settings): mode first, then only
+ * the inputs that mode uses. Returns the HTML; events go through `onTimeEvent`. */
+export function timeSection(columns: string[], fields: OverlayFieldMap, time: OverlayTimeConfig, samples: Samples, meta: Record<string, OverlayFieldMeta>): string {
+  const select = (field: 'time' | 'timeEnd', label: string) =>
+    `<label>${label}<select data-ov-field="${field}">${columnOptions(columns, fields[field], samples, '（不用）', meta)}</select></label>`
+  const unit = (value: OverlayDurationUnit | undefined) =>
+    `<select data-ov-time="durationUnit">${DURATION_UNITS.map(([id, label]) => `<option value="${id}"${(value ?? 'day') === id ? ' selected' : ''}>${label}</option>`).join('')}</select>`
+  const mode = time.mode
+  const inputs = mode === 'instant'
+    ? `${select('time', '日期列')}
+       <label>每条持续<span class="tm-ov-inline"><input type="number" min="0" step="1" data-ov-time="duration" value="${time.duration ?? ''}" placeholder="按日期本身">${unit(time.durationUnit)}</span></label>
+       <label class="tm-ov-check"><input type="checkbox" data-ov-time="accumulate"${time.accumulate ? ' checked' : ''}> 累积显示（发生过的一直显示）</label>`
+    : mode === 'range'
+      ? `${select('time', '开始列')}${select('timeEnd', '结束列')}`
+      : mode === 'start-duration'
+        ? `${select('time', '开始列')}
+           <label>时长列<select data-ov-time="durationField">${columnOptions(columns, time.durationField, samples, '（不用）', meta)}</select></label>
+           <label>时长单位${unit(time.durationUnit)}</label>`
+        : ''
+  const undated = mode === 'none' || mode === 'fixed' ? '' : `
+    <div class="tm-ov-row">没有时间的记录
+      <label><input type="radio" name="ov-undated" value="show"${(time.undated ?? 'show') === 'show' ? ' checked' : ''}> 显示</label>
+      <label><input type="radio" name="ov-undated" value="hide"${time.undated === 'hide' ? ' checked' : ''}> 隐藏</label></div>`
+  return `
+    <div class="tm-ov-grid">
+      <label>时间<select data-ov-time="mode">${TIME_MODES.map(([id, label]) => `<option value="${id}"${id === mode ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+      ${inputs}
+    </div>${undated}`
+}
+
+/** Apply a change from `timeSection`; true when it was one of its inputs. */
+export function onTimeEvent(target: HTMLInputElement | HTMLSelectElement, time: OverlayTimeConfig): boolean {
+  if (target.matches('input[name=ov-undated]')) { time.undated = target.value === 'hide' ? 'hide' : 'show'; return true }
+  const key = target.getAttribute('data-ov-time')
+  if (!key) return false
+  if (key === 'mode') time.mode = target.value as OverlayTimeMode
+  else if (key === 'duration') { const n = Number(target.value); if (target.value && n > 0) time.duration = n; else delete time.duration }
+  else if (key === 'durationUnit') time.durationUnit = target.value as OverlayDurationUnit
+  else if (key === 'durationField') { if (target.value) time.durationField = target.value; else delete time.durationField }
+  else if (key === 'accumulate') time.accumulate = (target as HTMLInputElement).checked
+  return true
+}
+
 /** Import preview / column roles of a local file layer. */
 export function fileFieldsDialog(host: HTMLElement, options: {
   table: ParsedTable
@@ -198,6 +255,8 @@ export function fileFieldsDialog(host: HTMLElement, options: {
   spec?: OverlaySpec
   preset?: FieldPreset
   defaults?: NewLayerDefaults
+  /** Default layer name (one layer of a multi-layer file). */
+  layerName?: string
 }): Promise<OverlaySpec | null> {
   const { table } = options
   const editing = !!options.spec
@@ -205,6 +264,7 @@ export function fileFieldsDialog(host: HTMLElement, options: {
   const detected = editing ? { fields: options.spec!.fields } : detectFields(table.columns, table.rows)
   const samples = samplesOf(columnStats(table.columns, table.rows))
   let fields: OverlayFieldMap = { ...detected.fields, ...(editing ? {} : preset?.fields) }
+  const time: OverlayTimeConfig = { ...(options.spec?.time ?? { mode: timeModeOf({ fields }), undated: 'show' }) }
   const state: FieldState = {
     meta: options.spec?.fieldMeta ?? applyDescriptions(preset?.meta, preset?.descriptions ?? {}),
     titleColumns: options.spec?.titleColumns ?? preset?.titleColumns ?? defaultTitle(fields),
@@ -217,34 +277,37 @@ export function fileFieldsDialog(host: HTMLElement, options: {
   return new Promise((resolve) => {
     const finish = (value: OverlaySpec | null) => { dialog.close(); resolve(value) }
     const render = () => {
-      const records = tableRecords(table, fields)
+      if (time.mode === 'fixed') time.fixed = range
+      const records = tableRecords(table, fields, time)
       const located = records.filter((record) => record.geometry).length
       const spans = records.map((record) => record.time).filter((span): span is OverlayTimeSpan => !!span)
-      if (fields.time && !rangeTouched) range = autoRange(spans)?.range
-      if (!fields.time) range = undefined
+      const hasTime = time.mode !== 'none'
+      if (hasTime && time.mode !== 'fixed' && !rangeTouched) range = autoRange(spans)?.range
+      if (!hasTime) range = undefined
       const outside = range ? records.filter((record) => record.time && !overlaps(record.time, range)).length : 0
-      const noTime = fields.time ? records.length - spans.length : 0
+      const noTime = hasTime && time.mode !== 'fixed' ? records.length - spans.length : 0
       const [from, to] = range ? rangeInputs(range) : ['', '']
       const mode = (dialog.body.querySelector<HTMLInputElement>('input[name=ov-mode]:checked')?.value as OverlayDisplayMode | undefined)
         ?? options.spec?.display.mode ?? (geo && records.some((r) => r.geometry && r.geometry.type !== 'Point') ? 'shape' : DEFAULT_OVERLAY_DISPLAY.mode)
-      const name = dialog.body.querySelector<HTMLInputElement>('[data-ov-name]')?.value ?? options.spec?.name ?? options.fileName.replace(/\.[^.]+$/, '')
+      const name = dialog.body.querySelector<HTMLInputElement>('[data-ov-name]')?.value ?? options.spec?.name ?? options.layerName ?? options.fileName.replace(/\.[^.]+$/, '')
       dialog.body.innerHTML = `
         <p class="tm-ov-muted">文件 ${esc(options.fileName)} · ${records.length.toLocaleString()} 行 · ${table.columns.length} 列${table.errors.length ? ` · ${table.errors.length} 处读取提示` : ''}</p>
-        ${geo ? `<p>位置：用 GeoJSON 自带的几何 · ${located.toLocaleString()} 行可用 · ${(records.length - located).toLocaleString()} 行没有几何</p>` : `
+        ${geo ? `<p>位置：用文件自带的几何 · ${located.toLocaleString()} 行可用 · ${(records.length - located).toLocaleString()} 行没有几何</p>` : `
         <div class="tm-ov-grid">
           ${FIELD_LABELS.slice(0, 3).map(([field, label]) => `<label>${label}<select data-ov-field="${field}">${columnOptions(table.columns, fields[field], samples, '（不用）', state.meta)}</select></label>`).join('')}
         </div>
         <p>${located.toLocaleString()} 行可用 · ${(records.length - located).toLocaleString()} 行缺坐标（照样保存，只是不画）</p>`}
         <div class="tm-ov-grid">
-          ${FIELD_LABELS.slice(3).map(([field, label]) => `<label>${label}<select data-ov-field="${field}">${columnOptions(table.columns, fields[field], samples, '（不用）', state.meta)}</select></label>`).join('')}
+          ${FIELD_LABELS.slice(3).filter(([field]) => field !== 'time' && field !== 'timeEnd').map(([field, label]) => `<label>${label}<select data-ov-field="${field}">${columnOptions(table.columns, fields[field], samples, '（不用）', state.meta)}</select></label>`).join('')}
         </div>
-        ${fields.time ? `
-          <div class="tm-ov-time-preview">${bars(histogram(spans, range))}</div>
+        ${timeSection(table.columns, fields, time, samples, state.meta)}
+        ${hasTime ? `
+          ${time.mode === 'fixed' ? '' : `<div class="tm-ov-time-preview">${bars(histogram(spans, range))}</div>`}
           <div class="tm-ov-grid">
-            <label>时间范围起<input data-ov-range="start" value="${esc(from)}" placeholder="2022 / 2022-01 / 2022-01-01"></label>
+            <label>${time.mode === 'fixed' ? '这一层的时段 起' : '时间范围起'}<input data-ov-range="start" value="${esc(from)}" placeholder="2022 / 2022-01 / -479"></label>
             <label>止<input data-ov-range="end" value="${esc(to)}"></label>
           </div>
-          <p class="tm-ov-muted">范围外 ${outside.toLocaleString()} 行 · 读不出时间 ${noTime.toLocaleString()} 行（都照样保存，数据表里能看到，只是不随时间轴出现）</p>` : '<p class="tm-ov-muted">没选时间列：这一层不随时间变，不出现时间轴。</p>'}
+          ${time.mode === 'fixed' ? (range ? '' : '<p class="tm-ov-warn">填上起止，这一层才会随时间轴出现。</p>') : `<p class="tm-ov-muted">范围外 ${outside.toLocaleString()} 行 · 没有时间 ${noTime.toLocaleString()} 行（${(time.undated ?? 'show') === 'show' ? '一直显示' : '隐藏'}；都照样保存，数据表里能看到）</p>`}` : '<p class="tm-ov-muted">这一层不随时间变，不出现时间轴。</p>'}
         ${fieldsSection(table.columns, state.meta, state.titleColumns, samples, source)}
         <div class="tm-ov-row">显示 ${modePills(mode)}</div>
         <label class="tm-ov-wide">名称<input data-ov-name value="${esc(name)}"></label>
@@ -259,6 +322,12 @@ export function fileFieldsDialog(host: HTMLElement, options: {
         const field = target.getAttribute('data-ov-field') as keyof OverlayFieldMap
         fields = { ...fields, [field]: target.value || undefined }
         if (field === 'time' || field === 'timeEnd') rangeTouched = false
+        render()
+      } else if (onTimeEvent(target, time)) {
+        if (target.getAttribute('data-ov-time') === 'mode') {
+          rangeTouched = time.mode === 'fixed'
+          if (time.mode === 'fixed') range = time.fixed
+        }
         render()
       } else if (target.matches('[data-ov-range]')) {
         const start = dialog.body.querySelector<HTMLInputElement>('[data-ov-range=start]')!.value
@@ -283,7 +352,7 @@ export function fileFieldsDialog(host: HTMLElement, options: {
       finish({
         id: base?.id ?? newOverlayId(),
         name,
-        source: base?.source ?? { kind: 'file', fileName: options.fileName, type: table.type, bytes: options.bytes },
+        source: base?.source ?? { kind: 'file', fileName: options.fileName, type: table.format ?? table.type, bytes: options.bytes, ...(table.part ? { part: table.part } : {}) },
         columns: table.columns,
         fields: Object.fromEntries(Object.entries(fields).filter(([, value]) => value)) as OverlayFieldMap,
         fieldMeta: state.meta,
@@ -291,6 +360,7 @@ export function fileFieldsDialog(host: HTMLElement, options: {
         ...(source ? { fieldSource: source } : {}),
         display: { ...(base?.display ?? DEFAULT_OVERLAY_DISPLAY), mode },
         ...(range ? { timeRange: range } : {}),
+        time: { ...time, ...(time.mode === 'fixed' && range ? { fixed: range } : {}) },
         visible: base?.visible ?? options.defaults?.visible ?? true,
         ai: base?.ai ?? options.defaults?.ai ?? true,
         order: base?.order ?? now,
@@ -503,7 +573,7 @@ export function tableDialog(host: HTMLElement, spec: OverlaySpec, records: Overl
   const render = () => {
     const needle = query.toLowerCase()
     const list = records.filter((record) => {
-      if (filter === 'window' && !(record.time ? overlaps(record.time, window) : !spec.fields.time)) return false
+      if (filter === 'window' && !(record.time ? overlaps(record.time, window) : !layerHasTime(spec) || (spec.time?.undated ?? 'show') === 'show')) return false
       if (filter === 'outside' && !(spec.timeRange && record.time && !overlaps(record.time, spec.timeRange))) return false
       if (filter === 'nolocation' && record.geometry) return false
       return !needle || spec.columns.some((column) => String(record.props[column] ?? '').toLowerCase().includes(needle))

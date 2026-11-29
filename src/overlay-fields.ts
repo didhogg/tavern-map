@@ -42,7 +42,36 @@ export function displayValue(value: unknown): string {
 }
 
 /** A record's title: the title columns joined, or the name/category column, or its row. */
+/**
+ * Fill a `{column}` template (QGIS display-name / uMap popup style) with a record's values.
+ * Unknown or empty columns become empty text; separators left dangling by empty values
+ * (" · ", ", ", "（）") are tidied. Returns '' when nothing was filled in.
+ */
+export function fillTemplate(template: string, props: Record<string, unknown>): string {
+  let filled = 0
+  const text = template.replace(/\{([^{}]+)\}/g, (_match, column: string) => {
+    const value = props[column.trim()]
+    if (isEmptyValue(value)) return ''
+    filled += 1
+    return displayValue(value)
+  })
+  if (!filled) return ''
+  return text
+    .replace(/[（(]\s*[）)]/g, '')
+    .replace(/(\s*[·,，;；|]\s*)+(?=\s*[·,，;；|]|\s*$)/g, '')
+    .replace(/^\s*[·,，;；|]\s*/, '')
+    .trim()
+}
+
+/** Example template for a layer's inputs: its title columns (or name / category) as `{column}`. */
+export function templateHint(spec: OverlaySpec): string {
+  const columns = spec.titleColumns?.length ? spec.titleColumns : [spec.fields.name ?? spec.fields.category, spec.fields.time].filter((c): c is string => !!c)
+  return columns.length ? columns.map((column) => `{${column}}`).join(' · ') : '{列名} · {列名}'
+}
+
 export function recordTitle(spec: OverlaySpec, record: Pick<OverlayRecord, 'key' | 'props' | 'row'>): string {
+  const templated = spec.templates?.title ? fillTemplate(spec.templates.title, record.props) : ''
+  if (templated) return templated
   const parts = (spec.titleColumns ?? [])
     .map((column) => record.props[column])
     .filter((value) => !isEmptyValue(value))

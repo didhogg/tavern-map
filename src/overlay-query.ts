@@ -5,18 +5,28 @@
 import type { Geometry, Position } from 'geojson'
 import { direction } from './context'
 import { haversine } from './geo'
-import { overlaps } from './overlay-time'
+import { layerHasTime, overlaps, timeModeOf } from './overlay-time'
 import type { OverlayRecord, OverlaySpec, OverlayTimeSpan } from './overlay-types'
 import { isEmptyValue } from './overlay-detect'
 import { recordTitle } from './overlay-fields'
 
 export type LatLng = { lat: number; lng: number }
 
-/** Records shown for a window. Layers without a time column ignore the window. */
+/**
+ * Records shown for a window (OGC API Features rule: a record matches when its time overlaps
+ * the window; records without a time match too unless the layer hides them). "Accumulate"
+ * keeps every record that started before the window ends (QGIS temporal setting).
+ */
 export function recordsInWindow(spec: OverlaySpec, records: OverlayRecord[], window: OverlayTimeSpan | undefined): OverlayRecord[] {
-  if (!spec.fields.time) return records
-  return records.filter((record) =>
-    (!spec.timeRange || overlaps(record.time, spec.timeRange)) && (!window || overlaps(record.time, window)))
+  if (!layerHasTime(spec)) return records
+  const showUndated = (spec.time?.undated ?? 'show') === 'show'
+  const accumulate = timeModeOf(spec) === 'instant' && !!spec.time?.accumulate
+  return records.filter((record) => {
+    if (!record.time) return showUndated
+    if (spec.timeRange && !overlaps(record.time, spec.timeRange)) return false
+    if (!window) return true
+    return accumulate ? record.time.start < window.end : overlaps(record.time, window)
+  })
 }
 
 function pointOfGeometry(geometry: Geometry | null): Position | null {

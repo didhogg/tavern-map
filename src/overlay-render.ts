@@ -7,13 +7,14 @@ import type { Feature, FeatureCollection } from 'geojson'
 import type { ExpressionSpecification, GeoJSONSource, Map as MapLibreMap, PointLike } from 'maplibre-gl'
 import { colorFor } from './layer-import'
 import { isEmptyValue } from './overlay-detect'
+import { recordTitle } from './overlay-fields'
 import type { OverlayRecord, OverlaySpec } from './overlay-types'
 
 const PREFIX = 'tm-ov-'
 const POINT_FILTER: ExpressionSpecification = ['==', ['geometry-type'], 'Point']
 const LINE_FILTER: ExpressionSpecification = ['in', ['geometry-type'], ['literal', ['LineString', 'Polygon']]]
 const FILL_FILTER: ExpressionSpecification = ['==', ['geometry-type'], 'Polygon']
-const PARTS = ['fill', 'line', 'heat', 'point'] as const
+const PARTS = ['fill', 'line', 'heat', 'point', 'label'] as const
 type Part = (typeof PARTS)[number]
 
 export const overlaySourceId = (id: string) => `${PREFIX}${id}`
@@ -52,7 +53,12 @@ export function overlayFeatures(spec: OverlaySpec, records: OverlayRecord[]): Fe
     features.push({
       type: 'Feature',
       geometry: record.geometry,
-      properties: { _k: record.key, _c: isEmptyValue(raw) ? '' : String(raw), _w: Number.isFinite(w) ? w : 0 },
+      properties: {
+        _k: record.key,
+        _c: isEmptyValue(raw) ? '' : String(raw),
+        _w: Number.isFinite(w) ? w : 0,
+        ...(spec.display.labels ? { _t: recordTitle(spec, record) } : {}),
+      },
     })
   }
   return { type: 'FeatureCollection', features }
@@ -118,7 +124,7 @@ export class OverlayRenderer {
     const maxWeight = spec.fields.weight
       ? Math.max(1, ...data.features.map((feature) => Number(feature.properties?._w) || 0))
       : 1
-    const signature = JSON.stringify([spec.display.mode, spec.display.opacity, spec.display.heatRadius, spec.fields.category, spec.fields.weight, colors.length, maxWeight])
+    const signature = JSON.stringify([spec.display.mode, spec.display.opacity, spec.display.heatRadius, spec.display.labels, spec.fields.category, spec.fields.weight, colors.length, maxWeight])
     if (this.styled.get(spec.id) !== signature || !map.getLayer(layerId(spec.id, 'point'))) {
       this.ensureLayers(map, spec, colors, maxWeight)
       this.styled.set(spec.id, signature)
@@ -134,6 +140,7 @@ export class OverlayRenderer {
     const mode = spec.display.mode
     const wanted = new Set<Part>(['fill', 'line', 'point'])
     if (mode === 'heat') wanted.add('heat')
+    if (spec.display.labels) wanted.add('label')
     for (const part of PARTS) {
       const id = layerId(spec.id, part)
       if (!wanted.has(part) && map.getLayer(id)) map.removeLayer(id)
@@ -167,6 +174,23 @@ export class OverlayRenderer {
         'circle-stroke-opacity': mode === 'heat' ? ['interpolate', ['linear'], ['zoom'], 14, 0, 15, opacity] : opacity,
       },
     })
+    if (spec.display.labels) {
+      // Same font as the base map's own labels (OpenFreeMap "Noto Sans"), so no extra glyphs.
+      add('label', {
+        id: '', type: 'symbol', source: sourceId,
+        minzoom: mode === 'heat' ? 14 : 0,
+        layout: {
+          'text-field': ['get', '_t'],
+          'text-font': ['Noto Sans Regular'],
+          'text-size': 12,
+          'text-offset': [0, 0.9],
+          'text-anchor': 'top',
+          'text-optional': true,
+          'text-max-width': 10,
+        },
+        paint: { 'text-color': '#1d2733', 'text-halo-color': '#ffffff', 'text-halo-width': 1.4, 'text-opacity': opacity },
+      })
+    }
   }
 
   setVisible(id: string, visible: boolean): void {

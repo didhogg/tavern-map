@@ -1,6 +1,10 @@
 import { defineConfig } from 'vite'
 
 export default defineConfig({
+  resolve: {
+    // Optional decoder pulled in by flatgeobuf for .fgb.zst only; see src/stubs/zstd-wasm.ts.
+    alias: { '@bokuweb/zstd-wasm': new URL('./src/stubs/zstd-wasm.ts', import.meta.url).pathname },
+  },
   // SillyTavern serves extensions from a nested path, not the site root.
   base: './',
   build: {
@@ -16,6 +20,9 @@ export default defineConfig({
     sourcemap: true,
     rollupOptions: {
       output: {
+        // One index.js as before: libraries' optional dynamic imports (flatgeobuf's zstd
+        // decoder) are inlined instead of becoming hashed side chunks.
+        inlineDynamicImports: true,
         banner: '/*! Tavern Map prototype — includes MapLibre GL JS (BSD-3-Clause). See NOTICE.md. */',
         assetFileNames: (asset) => {
           const name = asset.names?.[0] ?? ''

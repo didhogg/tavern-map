@@ -6,7 +6,7 @@
  */
 import type { Map as MapLibreMap, MapMouseEvent } from 'maplibre-gl'
 import { download } from './layer-backup-ui'
-import { readZip } from './layer-zip'
+import { readZip, writeZip } from './layer-zip'
 import { globalNote, setGlobalNote } from './notes-store'
 import { formatDistance } from './geo'
 import {
@@ -16,11 +16,12 @@ import {
   type OverlayLayerContext,
   type OverlayLimits,
 } from './overlay-context'
-import { esc, fileFieldsDialog, newOverlayId, onlineDialog, tableDialog, type FieldPreset } from './overlay-dialogs'
-import { columnSignature, DESCRIPTION_READERS, displayValue, recordTitle, shownFields } from './overlay-fields'
+import { esc, fileFieldsDialog, newOverlayId, onlineDialog, tableDialog, TIME_MODES, type FieldPreset } from './overlay-dialogs'
+import { columnSignature, DESCRIPTION_READERS, recordTitle, shownFields, templateHint } from './overlay-fields'
 import { OverlayTileLoader, type LoaderStatus } from './overlay-loader'
 import { pointsWithin, recordsInWindow, type LatLng } from './overlay-query'
-import { overlayFileType, readOverlayFile, tableRecords, type ParsedTable } from './overlay-read'
+import { readOverlayFile, readOverlayParts, tableRecords, type ParsedTable } from './overlay-read'
+import { acceptedExtensions, detectFormat, isShapefilePart, shapefileGroups, zippedFormat } from './overlay-formats'
 import { OverlayRenderer } from './overlay-render'
 import { onlineAdapter, SOURCE_KINDS, type NearbyResult } from './overlay-sources'
 import {
@@ -37,20 +38,23 @@ import {
   saveOverlays,
 } from './overlay-store'
 import {
-  cursorAtIndex,
-  cursorIndex,
   cursorLabel,
   cursorSpan,
   daysInMonth,
-  defaultCursor,
   isoOfDecimal,
+  layerHasTime,
   overlaps,
   parseTimeValue,
+  positionIndex,
   spanLabel,
+  stepForRange,
+  stepLabel,
+  stepPositions,
+  timeModeOf,
+  timeText,
   unionRange,
-  unitCount,
   unitForRange,
-  type OverlayTimeUnit,
+  type OverlayTimeStep,
 } from './overlay-time'
 import {
   overlayNoteKey,
@@ -101,10 +105,10 @@ export type OverlayContextParts = {
 
 type TimeState = {
   range: OverlayTimeSpan
-  unit: OverlayTimeUnit
+  step: OverlayTimeStep
+  positions: OverlayCursor[]
   cursor: OverlayCursor
   window: OverlayTimeSpan
-  count: number
   index: number
   layers: OverlaySpec[]
 }
@@ -209,7 +213,7 @@ export class OverlayController {
     this.fileInput = document.createElement('input')
     this.fileInput.type = 'file'
     this.fileInput.multiple = true
-    this.fileInput.accept = '.csv,.tsv,.txt,.geojson,.json,.zip'
+    this.fileInput.accept = acceptedExtensions().map((extension) => `.${extension}`).join(',')
     this.fileInput.hidden = true
     this.fileInput.addEventListener('change', () => {
       const files = [...(this.fileInput.files ?? [])]
@@ -305,9 +309,9 @@ export class OverlayController {
     try {
       const blob = await getOverlayFile(spec.id)
       if (!blob) throw new Error('本机找不到原文件')
-      const table = await readOverlayFile(blob, spec.source.fileName)
+      const table = await readOverlayFile(blob, spec.source.fileName, { format: spec.source.type, part: spec.source.part })
       this.tables.set(spec.id, table)
-      this.fileRecords.set(spec.id, tableRecords(table, spec.fields))
+      this.fileRecords.set(spec.id, tableRecords(table, spec.fields, spec.time))
       this.loadStatus.delete(spec.id)
     } catch (error) {
       this.loadStatus.set(spec.id, `读取失败：${error instanceof Error ? error.message : String(error)}`)
@@ -326,7 +330,7 @@ export class OverlayController {
         const current = this.spec(spec.id)!
         return onlineAdapter(current)!.fetchTile(current, {
           bbox,
-          window: current.fields.time ? this.timeState()?.window : undefined,
+          window: layerHasTime(current) ? this.timeState()?.window : undefined,
           limit: current.display.perTileLimit,
           signal,
         })
@@ -346,21 +350,20 @@ export class OverlayController {
   }
 
   private shownRecords(spec: OverlaySpec, window = this.timeState()?.window): OverlayRecord[] {
-    return recordsInWindow(spec, this.allRecords(spec), spec.fields.time ? window : undefined)
+    return recordsInWindow(spec, this.allRecords(spec), layerHasTime(spec) ? window : undefined)
   }
 
   // ── time ───────────────────────────────────────────────────────────────────
 
   private timeState(): TimeState | undefined {
-    const layers = this.specs.filter((spec) => spec.visible && spec.fields.time && spec.timeRange)
+    const layers = this.specs.filter((spec) => spec.visible && layerHasTime(spec) && spec.timeRange)
     const range = unionRange(layers.map((spec) => spec.timeRange!))
     if (!range) return undefined
-    const unit = unitForRange(range)
+    const step = stepForRange(range)
+    const positions = stepPositions(range, step)
     let cursor = this.prefs().cursor
-    if (!cursor || !overlaps(cursorSpan(cursor), range)) cursor = defaultCursor(range, unit)
-    const count = unitCount(range, unit)
-    const index = Math.min(count - 1, Math.max(0, cursorIndex(cursor, unit, range)))
-    return { range, unit, cursor, window: cursorSpan(cursor), count, index, layers }
+    if (!cursor || !overlaps(cursorSpan(cursor), range)) cursor = positions[0]
+    return { range, step, positions, cursor, window: cursorSpan(cursor), index: positionIndex(positions, cursor), layers }
   }
 
   /** The window used by the AI block, also for time layers that are not shown. */
@@ -380,7 +383,7 @@ export class OverlayController {
     const key = JSON.stringify(this.timeState()?.window ?? null)
     if (key !== this.windowKey) {
       this.windowKey = key
-      for (const [id, loader] of this.loaders) if (this.spec(id)?.fields.time) loader.reset()
+      for (const [id, loader] of this.loaders) { const owner = this.spec(id); if (owner && layerHasTime(owner)) loader.reset() }
       this.drawAll()
       this.refreshOnline()
       this.host.changed()
@@ -493,7 +496,7 @@ export class OverlayController {
       const max = spec.display.nearbyMax ?? limits.nearbyMax
       const section = document.createElement('section')
       section.className = 'tm-ov-near'
-      const cursor = spec.fields.time ? this.timeState()?.cursor : undefined
+      const cursor = layerHasTime(spec) ? this.timeState()?.cursor : undefined
       section.innerHTML = `<div class="tm-ov-near-head"><span>${esc(spec.name)}${cursor ? `（${esc(cursorLabel(cursor))}）` : ''}</span><span>${total.toLocaleString()} 条</span></div>`
       for (const { record, distance, direction } of near.slice(0, max)) {
         const row = document.createElement('button')
@@ -518,7 +521,7 @@ export class OverlayController {
   private nearbyFor(spec: OverlaySpec, center: LatLng, radiusM: number, window: OverlayTimeSpan | undefined): NearbyResult | 'loading' | 'unavailable' {
     const adapter = onlineAdapter(spec)
     if (!adapter?.nearby) return 'unavailable'
-    const key = JSON.stringify([center.lat.toFixed(5), center.lng.toFixed(5), Math.round(radiusM), spec.fields.time ? window : null, spec.fields.category, spec.updatedAt])
+    const key = JSON.stringify([center.lat.toFixed(5), center.lng.toFixed(5), Math.round(radiusM), layerHasTime(spec) ? window : null, spec.fields.category, spec.updatedAt])
     const cached = this.nearby.get(spec.id)
     if (cached?.key === key) return cached.value
     this.nearby.set(spec.id, { key, value: 'loading' })
@@ -572,7 +575,7 @@ export class OverlayController {
       const located = records.filter((record) => record.geometry).length
       const parts = [`${records.length.toLocaleString()} 行`]
       if (spec.timeRange) parts.push(spanLabel(spec.timeRange))
-      if (spec.fields.time) parts.push(`当前时间段 ${this.shownRecords(spec).filter((r) => r.geometry).length.toLocaleString()} 行`)
+      if (layerHasTime(spec)) parts.push(`当前时间段 ${this.shownRecords(spec).filter((r) => r.geometry).length.toLocaleString()} 行`)
       if (located < records.length) parts.push(`${(records.length - located).toLocaleString()} 行缺坐标`)
       if (status) parts.push(status)
       return parts.join(' · ')
@@ -633,7 +636,12 @@ export class OverlayController {
           <label>显示方式 <select data-ov-mode>${MODE_LABELS.map(([value, label]) => `<option value="${value}"${value === spec.display.mode ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
           <label>透明度 <input type="range" min="0.1" max="1" step="0.05" value="${spec.display.opacity}" data-ov-opacity> <span>${Math.round(spec.display.opacity * 100)}%</span></label>
           ${spec.display.mode === 'heat' ? `<label>热力半径 <input type="range" min="5" max="60" step="1" value="${spec.display.heatRadius}" data-ov-radius></label>` : ''}
-          ${spec.fields.time ? `<label>时间范围 <input data-ov-range="start" value="${esc(from)}"> ～ <input data-ov-range="end" value="${esc(to)}"></label>` : ''}
+          ${layerHasTime(spec) ? `<label>${timeModeOf(spec) === 'fixed' ? '这一层的时段' : '时间范围'} <input data-ov-range="start" value="${esc(from)}"> ～ <input data-ov-range="end" value="${esc(to)}"></label>` : ''}
+          <label>时间 <span class="tm-ov-muted">${esc(TIME_MODES.find(([mode]) => mode === timeModeOf(spec))?.[1] ?? '')}（在“字段与列的用途”里改）</span></label>
+          ${layerHasTime(spec) && timeModeOf(spec) !== 'fixed' ? `<label>没有时间的记录 <select data-ov-undated><option value="show"${(spec.time?.undated ?? 'show') === 'show' ? ' selected' : ''}>显示</option><option value="hide"${spec.time?.undated === 'hide' ? ' selected' : ''}>隐藏</option></select></label>` : ''}
+          <label class="tm-ov-check"><input type="checkbox" data-ov-labels${spec.display.labels ? ' checked' : ''}> 名字标签</label>
+          <label>标题模板 <input data-ov-template="title" value="${esc(spec.templates?.title ?? '')}" placeholder="${esc(templateHint(spec))}"></label>
+          <label>AI 一行模板 <input data-ov-template="ai" value="${esc(spec.templates?.ai ?? '')}" placeholder="${esc(templateHint(spec))}"></label>
           <label>附近最多列 <input type="number" min="0" max="50" data-ov-cap="nearbyMax" value="${spec.display.nearbyMax ?? ''}" placeholder="${limits.nearbyMax}"> 条</label>
           <label>行程每段最多列 <input type="number" min="0" max="50" data-ov-cap="routeMax" value="${spec.display.routeMax ?? ''}" placeholder="${limits.routeMax}"> 条</label>
           <span class="tm-ov-order">上下顺序 <button type="button" data-ov-do="up" title="上移（画在更上面）">▲</button><button type="button" data-ov-do="down" title="下移">▼</button></span>
@@ -664,6 +672,14 @@ export class OverlayController {
 
   private itemId(target: EventTarget | null): string | undefined {
     return (target as HTMLElement | null)?.closest('[data-ov-id]')?.getAttribute('data-ov-id') ?? undefined
+  }
+
+  /** File layer: rebuild records after the time settings changed (fixed span, mode). */
+  private rebuildRecords(id: string): void {
+    const spec = this.spec(id)
+    const table = this.tables.get(id)
+    if (spec && table) this.fileRecords.set(id, tableRecords(table, spec.fields, spec.time))
+    this.drawAll()
   }
 
   private async updateSpec(id: string, patch: Partial<OverlaySpec>, redraw = true): Promise<void> {
@@ -789,8 +805,21 @@ export class OverlayController {
       const start = this.panel.querySelector<HTMLInputElement>(`[data-ov-id="${CSS.escape(spec.id)}"] [data-ov-range=start]`)?.value ?? ''
       const end = this.panel.querySelector<HTMLInputElement>(`[data-ov-id="${CSS.escape(spec.id)}"] [data-ov-range=end]`)?.value ?? ''
       const range = parseRange(start, end)
-      if (range) void this.updateSpec(spec.id, { timeRange: range }).then(() => { this.afterTimeChange(); this.renderPanel() })
-      else this.renderPanel()
+      const fixed = timeModeOf(spec) === 'fixed'
+      if (range) {
+        void this.updateSpec(spec.id, { timeRange: range, ...(fixed ? { time: { ...spec.time!, fixed: range } } : {}) })
+          .then(() => { if (fixed) this.rebuildRecords(spec.id); this.afterTimeChange(); this.renderPanel() })
+      } else this.renderPanel()
+    } else if (target.matches('[data-ov-undated]')) {
+      void this.updateSpec(spec.id, { time: { ...(spec.time ?? { mode: timeModeOf(spec) }), undated: target.value === 'hide' ? 'hide' : 'show' } })
+    } else if (target.matches('[data-ov-labels]')) {
+      void this.updateSpec(spec.id, { display: { ...spec.display, labels: target.checked } })
+    } else if (target.matches('[data-ov-template]')) {
+      const key = target.getAttribute('data-ov-template') as 'title' | 'ai'
+      const templates = { ...spec.templates }
+      if (target.value.trim()) templates[key] = target.value.trim()
+      else delete templates[key]
+      void this.updateSpec(spec.id, { templates }).then(() => this.renderPanel())
     } else if (target.matches('[data-ov-rename]')) {
       this.commitRename(spec.id, target.value)
     }
@@ -852,50 +881,73 @@ export class OverlayController {
   }
 
   /**
-   * Files picked together (or packed in one zip): an overlay backup restores as-is; otherwise
-   * the first CSV / GeoJSON is the data and any JSON description file next to it fills the fields.
+   * Files picked together (or packed in one zip). An overlay backup restores as-is; a zip
+   * holding a shapefile is that shapefile; loose .shp/.dbf/.shx/.prj parts are packed into
+   * one zip; otherwise the first file in a known format is the data and any JSON description
+   * file next to it fills the fields. A file with several layers (TopoJSON objects, several
+   * shapefiles) is imported as one overlay per layer.
    */
   private async importFiles(files: File[]): Promise<void> {
     try {
-      let candidates: Array<{ name: string; blob: Blob }> = []
+      type Candidate = { name: string; blob: Blob; format?: string }
+      let candidates: Candidate[] = []
       for (const file of files) {
-        if (overlayFileType(file.name) !== 'zip') { candidates.push({ name: file.name, blob: file }); continue }
-        const entries = await readZip(file, { shouldRead: () => true })
+        if (!/\.zip$/i.test(file.name)) { candidates.push({ name: file.name, blob: file }); continue }
+        const entries = (await readZip(file, { shouldRead: () => true })).filter((entry) => !entry.path.startsWith('__MACOSX/'))
         if (await isOverlayBackup(entries)) { await this.importBackup(file); return }
-        candidates = candidates.concat(entries.filter((entry) => !entry.path.startsWith('__MACOSX/')).map((entry) => ({ name: entry.path, blob: entry.blob })))
+        const zipped = zippedFormat(entries.map((entry) => entry.path))
+        if (zipped) candidates.push({ name: file.name, blob: file, format: zipped })
+        else candidates = candidates.concat(entries.map((entry) => ({ name: entry.path, blob: entry.blob })))
       }
-      const isData = (name: string) => overlayFileType(name) === 'csv' || (overlayFileType(name) === 'geojson' && !/(datapackage|metadata|schema)[^/]*\.json$/i.test(name))
-      const data = candidates.find((item) => isData(item.name))
-      if (!data) throw new Error('没有找到数据文件：需要 .csv / .tsv / .geojson，或叠加层备份 .zip')
+      for (const group of shapefileGroups(candidates)) {
+        const blob = await writeZip(group.parts.map((part) => ({ path: part.name.split('/').pop() ?? part.name, blob: part.blob })))
+        candidates = candidates.filter((candidate) => !group.parts.includes(candidate))
+        candidates.push({ name: `${group.base.split('/').pop() ?? group.base}.zip`, blob, format: 'shapefile' })
+      }
+      candidates = candidates.filter((candidate) => candidate.format || !isShapefilePart(candidate.name))
+      const description = (name: string) => /(datapackage|metadata|schema)[^/]*\.json$/i.test(name)
+      let data: Candidate | undefined
+      for (const candidate of candidates) {
+        if (description(candidate.name)) continue
+        candidate.format ??= await detectFormat(candidate.name, candidate.blob)
+        if (candidate.format) { data = candidate; break }
+      }
+      if (!data) throw new Error(`没有找到数据文件：支持 ${acceptedExtensions().filter((e) => !['dbf', 'shx', 'prj', 'cpg', 'txt'].includes(e)).map((e) => `.${e}`).join(' ')}，或叠加层备份 .zip`)
       const fileName = data.name.split('/').pop() ?? data.name
       this.host.toast(`正在读取 ${fileName}…`)
-      const table = await readOverlayFile(data.blob, fileName)
-      let preset: FieldPreset | undefined
+      const tables = await readOverlayParts(data.blob, fileName, { format: data.format })
+      let descriptions: FieldPreset | undefined
       for (const item of candidates.filter((entry) => entry !== data && /\.json$/i.test(entry.name))) {
         let json: unknown
         try { json = JSON.parse(await item.blob.text()) } catch { continue }
         for (const reader of DESCRIPTION_READERS) {
-          const descriptions = reader.read(json, fileName)
-          if (descriptions) { preset = { descriptions, source: reader.label }; break }
+          const found = reader.read(json, fileName)
+          if (found) { descriptions = { descriptions: found, source: reader.label }; break }
         }
-        if (preset) break
+        if (descriptions) break
       }
-      preset ??= await this.rememberedPreset(table.columns)
-      const prefs = this.prefs()
-      const spec = await fileFieldsDialog(this.dialogHost(), {
-        table, fileName, bytes: data.blob.size, preset, defaults: { visible: prefs.defaultShow, ai: prefs.defaultAI },
-      })
-      if (!spec) return
-      spec.order = this.nextOrder()
-      await saveOverlay(spec, data.blob)
-      await this.remember(spec)
-      this.specs.push(spec)
-      this.tables.set(spec.id, table)
-      this.fileRecords.set(spec.id, tableRecords(table, spec.fields))
-      this.afterAdd(spec)
+      for (const table of tables) await this.importTable(table, fileName, data.blob, descriptions)
     } catch (error) {
       this.host.toast(`导入失败：${error instanceof Error ? error.message : String(error)}`)
     }
+  }
+
+  /** Field step and save for one table (one layer of a file). */
+  private async importTable(table: ParsedTable, fileName: string, blob: Blob, descriptions?: FieldPreset): Promise<void> {
+    const preset = descriptions ?? (await this.rememberedPreset(table.columns))
+    const prefs = this.prefs()
+    const spec = await fileFieldsDialog(this.dialogHost(), {
+      table, fileName, bytes: blob.size, preset, defaults: { visible: prefs.defaultShow, ai: prefs.defaultAI },
+      ...(table.part ? { layerName: `${fileName.replace(/\.[^.]+$/, '')} · ${table.part}` } : {}),
+    })
+    if (!spec) return
+    spec.order = this.nextOrder()
+    await saveOverlay(spec, blob)
+    await this.remember(spec)
+    this.specs.push(spec)
+    this.tables.set(spec.id, table)
+    this.fileRecords.set(spec.id, tableRecords(table, spec.fields, spec.time))
+    this.afterAdd(spec)
   }
 
   private async importBackup(file: File): Promise<void> {
@@ -952,7 +1004,7 @@ export class OverlayController {
       const table = this.tables.get(spec.id)
       if (!table) { this.host.toast('原文件还没读完'); return }
       next = await fileFieldsDialog(this.dialogHost(), { table, fileName: spec.source.fileName, bytes: spec.source.bytes, spec })
-      if (next) this.fileRecords.set(spec.id, tableRecords(table, next.fields))
+      if (next) this.fileRecords.set(spec.id, tableRecords(table, next.fields, next.time))
     } else {
       next = await onlineDialog(this.dialogHost(), spec)
       if (next) this.loaders.get(spec.id)?.reset()
@@ -1036,7 +1088,7 @@ export class OverlayController {
     this.timeBar.hidden = folded
     shell?.classList.toggle('tm-ov-has-time', !folded)
     if (folded) return
-    const { cursor, unit, range, count, index, layers } = state
+    const { cursor, step, range, positions, index, layers } = state
     const bce = cursor.year <= 0
     const shownYear = bce ? 1 - cursor.year : cursor.year
     const days = cursor.month ? daysInMonth(cursor.year, cursor.month) : 31
@@ -1059,8 +1111,8 @@ export class OverlayController {
           <span class="tm-ov-time-names">${esc(layers.map((spec) => spec.name).join(' · '))}</span>
           <button type="button" class="tm-ov-time-fold" data-ov-time-fold title="收起成按钮">收起</button>
         </div>
-        <input type="range" min="0" max="${count - 1}" step="1" value="${index}" data-ov-slider aria-label="按${unit === 'year' ? '年' : unit === 'month' ? '月' : '日'}拖动">
-        <div class="tm-ov-time-ends"><span>${esc(spanLabel({ start: range.start, end: range.start + 1e-6 }))}</span><span>按${unit === 'year' ? '年' : unit === 'month' ? '月' : '日'}拖动</span><span>${esc(spanLabel({ start: range.end - 1e-6, end: range.end }))}</span></div>
+        <input type="range" min="0" max="${positions.length - 1}" step="1" value="${index}" data-ov-slider aria-label="时间，每格 ${esc(stepLabel(step))}">
+        <div class="tm-ov-time-ends"><span>${esc(spanLabel({ start: range.start, end: range.start + 1e-6 }))}</span><span>每格 ${esc(stepLabel(step))} · 显示 <b data-ov-window>${esc(cursorLabel(cursor))}</b></span><span>${esc(spanLabel({ start: range.end - 1e-6, end: range.end }))}</span></div>
         ${bands}
       </div>`
   }
@@ -1107,7 +1159,8 @@ export class OverlayController {
     const state = this.timeState()
     if (!state) return
     if (target.matches('[data-ov-slider]')) {
-      this.setCursor(cursorAtIndex(Number((target as HTMLInputElement).value), state.unit, state.range, state.cursor))
+      const position = state.positions[Number((target as HTMLInputElement).value)]
+      if (position) this.setCursor(position)
       return
     }
     const cursor = this.fieldCursor()
@@ -1121,9 +1174,10 @@ export class OverlayController {
     if (!target.matches('[data-ov-slider]')) return
     const state = this.timeState()
     if (!state) return
-    const cursor = cursorAtIndex(Number(target.value), state.unit, state.range, state.cursor)
-    const toggle = this.timeBar.querySelector('[data-ov-time-toggle]')
-    if (toggle) toggle.textContent = `⏱ ${cursorLabel(cursor)} ▾`
+    const cursor = state.positions[Number(target.value)]
+    if (!cursor) return
+    const shown = this.timeBar.querySelector('[data-ov-window]')
+    if (shown) shown.textContent = cursorLabel(cursor)
     const year = this.timeBar.querySelector<HTMLInputElement>('[data-ov-year]')
     const era = this.timeBar.querySelector<HTMLSelectElement>('[data-ov-era]')
     const month = this.timeBar.querySelector<HTMLSelectElement>('[data-ov-month]')
@@ -1187,14 +1241,14 @@ export class OverlayController {
     const columns = spec.source.kind === 'file' ? spec.columns : Object.keys(props)
     const noteKey = overlayNoteKey(spec, detail.record)
     const picked = this.prefs().picks.some((pick) => pick.layerId === spec.id && pick.key === detail.record.key)
-    const time = spec.fields.time ? props[spec.fields.time] : undefined
+    const time = detail.record.time ? timeText(detail.record.time) : undefined
     const point = detail.record.geometry?.type === 'Point'
     const rows = shownFields({ ...spec, columns }, props, 'detail', columns)
     this.card.innerHTML = `
       <header class="tm-head"><strong>${esc(recordTitle(spec, { ...detail.record, props }))}</strong>
         <div class="tm-head-actions"><button type="button" data-ov-card-close title="关闭">×</button></div></header>
       <div class="tm-place-body">
-        <div class="tm-place-detail-meta">${esc(spec.name)}${detail.record.row !== undefined ? ` · 第 ${detail.record.row} 行` : ''}${time ? ` · ${esc(displayValue(time))}` : ''}</div>
+        <div class="tm-place-detail-meta">${esc(spec.name)}${detail.record.row !== undefined ? ` · 第 ${detail.record.row} 行` : ''}${time ? ` · ${esc(time)}` : ''}</div>
         ${point ? '<div class="tm-place-actions"><button type="button" data-ov-card-center>居中</button></div>' : ''}
         ${detail.loading ? '<p class="tm-ov-muted">正在取整条记录…</p>' : ''}
         ${detail.error ? `<p class="tm-ov-warn">${esc(detail.error)}</p>` : ''}

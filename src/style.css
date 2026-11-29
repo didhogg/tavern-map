@@ -6726,7 +6726,10 @@ button.tm-saved-title:hover .tm-saved-name { color: var(--tm-brass-strong); }
 .tm-ov-time-fields input[type=number] { width: 5.5em; }
 .tm-ov-time-names { margin-left: auto; color: var(--tm-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
 .tm-ov-time input[type=range] { width: 100%; margin: 6px 0 2px; accent-color: var(--tm-brass); }
-.tm-ov-time-ends { display: flex; justify-content: space-between; color: var(--tm-muted); font-size: 11px; }
+.tm-ov-time-ends { display: grid; grid-template-columns: auto 1fr auto; gap: 6px; align-items: start; color: var(--tm-muted); font-size: 11px; }
+.tm-ov-time-ends > span:first-child, .tm-ov-time-ends > span:last-child { white-space: nowrap; }
+.tm-ov-time-ends > span:nth-child(2) { text-align: center; }
+.tm-ov-time-ends b { color: var(--tm-text); font-weight: 600; white-space: nowrap; }
 .tm-ov-bands { margin-top: 4px; display: grid; gap: 2px; }
 .tm-ov-band { position: relative; height: 12px; font-size: 10px; color: var(--tm-faint); }
 .tm-ov-band span { position: relative; z-index: 1; padding-left: 2px; }
@@ -6889,6 +6892,10 @@ button.tm-saved-title:hover .tm-saved-name { color: var(--tm-brass-strong); }
 .tm-ov-settings input[data-ov-range] { width: 7.5em; }
 .tm-ov-settings input[type=number] { width: 4.5em; }
 .tm-ov-settings .tm-ov-meta { margin: 0; }
+.tm-ov-settings input[data-ov-template] { flex: 1 1 12em; min-width: 0; }
+.tm-ov-grid label.tm-ov-check, .tm-ov-settings label.tm-ov-check { flex-direction: row; align-items: center; gap: 6px; color: var(--tm-text); }
+.tm-ov-inline { display: flex; gap: 6px; }
+.tm-ov-inline input { width: 5em; }
 .tm-ov-order { display: inline-flex; align-items: center; gap: 4px; }
 .tm-ov-menu { margin-left: 26px; }
 .tm-ov-confirm { margin-left: 26px; }

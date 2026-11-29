@@ -7,8 +7,9 @@
  * New kinds are added to SOURCE_KINDS; nothing else switches on the kind.
  */
 import type { Feature, FeatureCollection } from 'geojson'
-import { isoOfDecimal, recordTime } from './overlay-time'
+import { isoOfDecimal, recordTimeFor } from './overlay-time'
 import type {
+  OverlayTimeConfig,
   OverlayFieldMap,
   OverlayGeoJSONUrlSource,
   OverlayRecord,
@@ -98,11 +99,11 @@ async function getJson<T>(url: string, init: RequestInit, fetcher: typeof fetch)
   return (await response.json()) as T
 }
 
-export function featureRecords(features: Feature[], fields: OverlayFieldMap, keyOf: (feature: Feature, index: number) => string): OverlayRecord[] {
+export function featureRecords(features: Feature[], fields: OverlayFieldMap, keyOf: (feature: Feature, index: number) => string, time?: OverlayTimeConfig): OverlayRecord[] {
   return features.map((feature, index) => {
     const props = { ...(feature.properties ?? {}) } as Record<string, unknown>
-    const time = fields.time ? recordTime(props[fields.time], fields.timeEnd ? props[fields.timeEnd] : undefined) : undefined
-    return { key: keyOf(feature, index), props, geometry: feature.geometry ?? null, ...(time ? { time } : {}) }
+    const span = recordTimeFor({ fields, time }, props)
+    return { key: keyOf(feature, index), props, geometry: feature.geometry ?? null, ...(span ? { time: span } : {}) }
   })
 }
 
@@ -119,7 +120,7 @@ const socrata: SourceAdapter<OverlaySocrataSource> = {
     const features = data.features ?? []
     const idField = spec.fields.id
     const records = featureRecords(features, spec.fields, (feature) =>
-      idField && feature.properties?.[idField] != null ? String(feature.properties[idField]) : fallbackKey(feature, spec.fields))
+      idField && feature.properties?.[idField] != null ? String(feature.properties[idField]) : fallbackKey(feature, spec.fields), spec.time)
     return { records, truncated: features.length >= query.limit }
   },
   async fetchRecord(spec, key, signal, fetcher = fetch) {
@@ -178,7 +179,7 @@ const geojsonUrlSource: SourceAdapter<OverlayGeoJSONUrlSource> = {
     const records = featureRecords(features, spec.fields, (feature) =>
       feature.id != null ? String(feature.id)
         : idField && feature.properties?.[idField] != null ? String(feature.properties[idField])
-          : fallbackKey(feature, spec.fields))
+          : fallbackKey(feature, spec.fields), spec.time)
     return { records, truncated: features.length >= query.limit }
   },
 }
