@@ -1,3 +1,4 @@
+import { wikipediaPageOf } from './retrieval-wikidata'
 /**
  * Real-map overlay controller: the overlay panel (the real map is the first row, every
  * overlay has two independent switches), the map time bar, record details in the right-hand inspector, and the overlay lines for the AI
@@ -18,11 +19,11 @@ import {
 import { esc, fileFieldsDialog, newOverlayId, onlineDialog, tableDialog, TIME_MODES, type FieldPreset } from './overlay-dialogs'
 import { columnSignature, DESCRIPTION_READERS, recordTitle, shownFields, templateHint } from './overlay-fields'
 import { OverlayTileLoader, type LoaderStatus } from './overlay-loader'
-import { geometryDistance, geometryIntersectsBox, pointsWithin, recordsInWindow, type LatLng } from './overlay-query'
+import { geometryDistance, geometryIntersectsBox, linesWithin, pointsWithin, shapesContaining, recordsInWindow, type LatLng } from './overlay-query'
 import { readOverlayFile, readOverlayParts, tableRecords, type ParsedTable } from './overlay-read'
 import { acceptedExtensions, detectFormat, isShapefilePart, shapefileGroups, zippedFormat } from './overlay-formats'
-import { ohmSourceId, OverlayRenderer } from './overlay-render'
-import { lookupRecordTime, onlineAdapter, SOURCE_KINDS, type NearbyResult } from './overlay-sources'
+import { ohmAdminSourceId, ohmSourceId, OverlayRenderer } from './overlay-render'
+import { onlineAdapter, SOURCE_KINDS, type NearbyResult } from './overlay-sources'
 import {
   deleteOverlay,
   exportOverlay,
@@ -37,10 +38,8 @@ import {
   saveOverlays,
 } from './overlay-store'
 import {
-  autoRange,
   cursorLabel,
   cursorSpan,
-  dateOfDecimal,
   daysInMonth,
   isoOfDecimal,
   layerHasTime,
@@ -57,10 +56,10 @@ import {
   type OverlayTimeStep,
 } from './overlay-time'
 import {
-  DEFAULT_OVERLAY_DISPLAY,
   overlayNoteKey,
   type OverlayCursor,
   type OverlayDisplayMode,
+  type OverlayGeometryPart,
   type OverlayPrefs,
   type OverlayRecord,
   type OverlaySpec,
@@ -69,10 +68,8 @@ import {
 import type { RealRouteDraft } from './types'
 import { legPath } from './real-itinerary'
 import { recordTarget } from './retrieval-identify'
-import { lookupLines, type LookupTimeLayer } from './retrieval-run'
-import { areaEntryTime } from './retrieval-area'
+import { webUrl, lookupLines, type LookupTimeLayer } from './retrieval-run'
 import type { LookupArea, LookupAreaEntry, LookupPick, LookupRow, LookupTarget } from './retrieval-types'
-import type { LookupLayerDraft } from './retrieval-ui'
 
 export type OverlayHost = {
   map(): MapLibreMap | null
@@ -161,7 +158,6 @@ const MODE_LABELS: Array<[OverlayDisplayMode, string]> = [['point', '点'], ['he
 
 export class OverlayController {
   private specs: OverlaySpec[] = []
-  lookupRevision = 0
   private fileRecords = new Map<string, OverlayRecord[]>()
   private tables = new Map<string, ParsedTable>()
   private loaders = new Map<string, OverlayTileLoader>()
@@ -179,6 +175,8 @@ export class OverlayController {
   private menuFor: string | undefined
   private renaming: string | undefined
   private deleting: string | undefined
+  private chooserOpen = false
+  private readonly ohmNear = new Map<string, { position: string; records: OverlayRecord[] }>()
   private detail: Detail | undefined
   private expanded = loadExpanded()
   private windowKey = ''
@@ -290,17 +288,41 @@ export class OverlayController {
 
   onSourceData(event: MapSourceDataEvent): void {
     if (event.sourceDataType !== 'content' || !event.isSourceLoaded) return
-    if (!this.specs.some((spec) => spec.source.kind === 'openhistoricalmap' && ohmSourceId(spec.id) === event.sourceId)) return
-    this.lookupRevision++
+    if (!this.specs.some((spec) => spec.source.kind === 'openhistoricalmap' && [ohmSourceId(spec.id), ohmAdminSourceId(spec.id)].includes(event.sourceId ?? ''))) return
     this.host.timeChanged?.()
+    this.host.changed()
   }
 
   /** A click on the map: open an overlay record if one is under the pointer. */
   clickMap(event: MapMouseEvent): boolean {
-    const hit = this.renderer.hit(event.point)
-    if (!hit) return false
+    const hits = this.renderer.hits(event.point)
+    if (!hits.length) return false
     const point = event.lngLat.wrap()
-    void this.openRecord(hit.layerId, hit.key, { lat: point.lat, lng: point.lng }, hit.record)
+    const at = { lat: point.lat, lng: point.lng }
+    if (hits.length === 1) {
+      const [hit] = hits
+      void this.openRecord(hit.layerId, hit.key, at, hit.record)
+      return true
+    }
+    this.detail = undefined
+    this.chooserOpen = true
+    this.card.innerHTML = '<header class="tm-head"><strong>此处的叠加记录</strong><button type="button" data-ov-card-close aria-label="关闭">×</button></header>'
+    const list = document.createElement('div')
+    list.className = 'tm-place-body'
+    for (const hit of hits) {
+      const spec = this.spec(hit.layerId)
+      if (!spec) continue
+      const record = hit.record ?? this.allRecords(spec).find((item) => item.key === hit.key)
+      if (!record) continue
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'tm-ov-near-row'
+      button.textContent = `${recordTitle(spec, record)} · ${spec.name}`
+      button.addEventListener('click', () => void this.openRecord(hit.layerId, hit.key, at, record))
+      list.append(button)
+    }
+    this.card.append(list)
+    this.host.openDetail(this.card)
     return true
   }
 
@@ -316,20 +338,25 @@ export class OverlayController {
       spec.timeRange ? [{ id: spec.id, name: spec.name, span: spec.timeRange }] : [])
   }
 
+  lookupTargetVisible(key: string): boolean {
+    return this.prefs().showAll && this.specs.some((spec) => spec.visible && key.startsWith(`overlay:${spec.id}:`))
+  }
+
   lookupArea(area: LookupArea): LookupAreaEntry[] {
     const center = area.kind === 'circle' ? area : { lat: (area.north + area.south) / 2, lng: (area.west + area.east) / 2 }
     const entries: LookupAreaEntry[] = []
     if (!this.prefs().showAll) return entries
     for (const spec of this.specs) {
       if (!spec.visible) continue
-      const records = this.allRecords(spec)
-      const overview = spec.source.kind === 'openhistoricalmap' ? this.renderer.ohmRecords(spec.id) : []
+      const records = area.kind === 'circle' ? this.nearRecords(spec, area) : this.spatialRecords(spec)
       const seen = new Set<string>()
-      for (const record of recordsInWindow(spec, [...records, ...overview], undefined)) {
+      for (const record of recordsInWindow(spec, records, undefined)) {
         if (!record.geometry || seen.has(record.key)) continue
+        const geometryPart = /Polygon$/.test(record.geometry.type) ? 'fill' : /LineString$/.test(record.geometry.type) ? 'line' : 'point'
+        if (spec.display.parts?.[geometryPart] === false) continue
         if (area.kind === 'view' && !geometryIntersectsBox(record.geometry, area)) continue
         const dist = geometryDistance(record.geometry, center)
-        if (area.kind === 'circle' && dist > area.radiusM) continue
+        if (!Number.isFinite(dist) || area.kind === 'circle' && dist > area.radiusM) continue
         seen.add(record.key)
         const target = this.lookupTarget(spec, record, center)
         const category = spec.fields.category ? String(record.props[spec.fields.category] ?? '').trim() : ''
@@ -344,96 +371,19 @@ export class OverlayController {
 
   private lookupTarget(spec: OverlaySpec, record: OverlayRecord, at: LatLng): LookupTarget {
     const target = recordTarget(spec, record, at)
-    const start = record.time && Number.isFinite(record.time.start) ? isoOfDecimal(record.time.start) : undefined
-    const end = record.time && Number.isFinite(record.time.end) ? isoOfDecimal(record.time.end - 1e-8) : undefined
+    const start = record.time && Number.isFinite(record.time.start) ? String(record.props.start_date || isoOfDecimal(record.time.start) || '') : undefined
+    const end = record.time && Number.isFinite(record.time.end) ? String(record.props.end_date || isoOfDecimal(record.time.end - 1e-8) || '') : undefined
     const source = Object.entries(record.props).find(([key, value]) => /^(source(?:_?url)?|来源|出处)$/i.test(key) && typeof value === 'string' && /^https?:\/\//i.test(value))?.[1]
     const localRows: LookupRow[] = shownFields(spec, record.props, 'detail', spec.columns).flatMap(([name, value]) => {
-      if (!value || /^(source(?:_?url)?|来源|出处|qid|wikidata(?:_id)?|wikipedia|lat|lon|lng|latitude|longitude)$/i.test(name)) return []
+      if (!value || webUrl(value) || /^(name|id|category|start_date|end_date|source(?:_?url)?|来源|出处|qid|wikidata(?:_id)?|wikipedia|lat|lon|lng|latitude|longitude)$/i.test(name)) return []
       return [{ kind: '叠加层记录', propLabel: name, value, ...(start ? { start } : {}), ...(end ? { end } : {}),
         ...(typeof source === 'string' ? { sourceUrl: source } : {}) }]
     })
     if (!localRows.length && record.time) {
-      localRows.push({ kind: '叠加层记录', value: target.label, ...(start ? { start } : {}), ...(end ? { end } : {}) })
+      localRows.push({ kind: '存续时间', value: '', ...(start ? { start } : {}), ...(end ? { end } : {}) })
     }
-    return { ...target, localRows }
-  }
-
-  async addLookupArea(name: string, entries: LookupAreaEntry[], labels: ReadonlyMap<string, string>): Promise<void> {
-    const fileName = 'wikidata-nearby.geojson'
-    const thisYear = new Date().getFullYear() + 1
-    const date = (value: number) => {
-      if (!Number.isFinite(value)) return '..'
-      const { year, month, day } = dateOfDecimal(value)
-      const signedYear = `${year < 0 ? '-' : ''}${String(Math.abs(year)).padStart(4, '0')}`
-      return `${signedYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-    }
-    const features = entries.map((entry) => {
-      const time = areaEntryTime(entry)
-      const interval = time ? `${date(time.start + 1e-9)}/${date(time.end - 1e-9)}` : ''
-      return { type: 'Feature', geometry: { type: 'Point', coordinates: [entry.lng, entry.lat] }, properties: {
-        Wikidata: entry.id, 名称: entry.label, 类型: (entry.claims.P31 ?? []).map((id) => labels.get(id) ?? id).join('、'),
-        简介: entry.description ?? '', 距离米: Math.round(entry.dist), 时段: interval,
-      } }
-    })
-    const blob = new Blob([JSON.stringify({ type: 'FeatureCollection', features })], { type: 'application/geo+json' })
-    const table = await readOverlayFile(blob, fileName, { format: 'geojson' })
-    const fields = { name: '名称', id: 'Wikidata', wikidata: 'Wikidata', category: '类型', time: '时段' }
-    const time = { mode: 'range' as const, undated: 'show' as const }
-    const records = tableRecords(table, fields, time)
-    const now = Date.now()
-    const spans = entries.flatMap((entry) => {
-      const span = areaEntryTime(entry)
-      if (!span) return []
-      const start = Number.isFinite(span.start) ? span.start : span.end - 1
-      const end = Number.isFinite(span.end) ? span.end : Math.max(start + 1, thisYear)
-      return [{ start, end }]
-    })
-    const range = autoRange(spans)?.range
-    const spec: OverlaySpec = {
-      id: newOverlayId(), name, source: { kind: 'file', fileName, type: 'geojson', bytes: blob.size },
-      columns: table.columns, fields, titleColumns: [fields.name],
-      display: { ...DEFAULT_OVERLAY_DISPLAY, mode: 'point', labels: true },
-      ...(range ? { timeRange: range, time } : { time: { mode: 'none' } }),
-      visible: true, ai: this.prefs().defaultAI, order: this.nextOrder(), createdAt: now, updatedAt: now,
-    }
-    await saveOverlay(spec, blob)
-    this.specs.push(spec)
-    this.tables.set(spec.id, table)
-    this.fileRecords.set(spec.id, records)
-    this.afterAdd(spec)
-    this.host.toast(`已新建叠加层“${name}”（${entries.length} 条）`)
-  }
-
-  /** Keep a lookup result as an online layer (source "Wikidata 查询"). */
-  async addLookupLayer(draft: LookupLayerDraft): Promise<void> {
-    const prefs = this.prefs()
-    const now = Date.now()
-    const timed = !!draft.fields.time
-    const time = { mode: 'range' as const, undated: 'show' as const }
-    const spans = timed ? draft.rows.flatMap((row) => lookupRecordTime({ fields: draft.fields, time }, row) ?? []) : []
-    // Open spans (still existing) reach the present: the time bar runs up to this year.
-    const thisYear = new Date().getFullYear() + 1
-    const range = autoRange(spans.map((span) => (Number.isFinite(span.end) ? span : { start: span.start, end: Math.max(thisYear, span.start + 1) })))?.range
-    const spec: OverlaySpec = {
-      id: newOverlayId(),
-      name: draft.name,
-      source: draft.source,
-      columns: draft.columns,
-      fields: draft.fields,
-      ...(draft.fields.name ? { titleColumns: [draft.fields.name] } : {}),
-      display: { ...DEFAULT_OVERLAY_DISPLAY, mode: 'point', minZoom: 4, perTileLimit: 1000, labels: true },
-      ...(timed && range ? { timeRange: range, time } : { time: { mode: 'none' } }),
-      visible: true,
-      ai: prefs.defaultAI,
-      order: this.nextOrder(),
-      createdAt: now,
-      updatedAt: now,
-    }
-    await saveOverlay(spec)
-    this.specs.push(spec)
-    this.ensureLoader(spec)
-    this.afterAdd(spec)
-    this.host.toast(`已新建叠加层“${spec.name}”`)
+    const sourceLinks = this.recordLinks(spec, record.props)
+    return { ...target, ...(sourceLinks.length ? { sourceLinks } : {}), localRows }
   }
 
   destroy(): void {
@@ -490,7 +440,6 @@ export class OverlayController {
         })
       },
       onUpdate: (_records, status) => {
-        this.lookupRevision++
         const overview = spec.source.kind === 'openhistoricalmap'
         this.loadStatus.set(spec.id, overview && status.state === 'zoom'
           ? `历史瓦片 · 放大到 ${status.minZoom} 级加载详细资料` : loaderText(status))
@@ -505,6 +454,32 @@ export class OverlayController {
 
   private allRecords(spec: OverlaySpec): OverlayRecord[] {
     return spec.source.kind === 'file' ? this.fileRecords.get(spec.id) ?? [] : this.loaders.get(spec.id)?.list() ?? []
+  }
+
+  private spatialRecords(spec: OverlaySpec): OverlayRecord[] {
+    const details = this.allRecords(spec)
+    if (spec.source.kind !== 'openhistoricalmap') return details
+    const detailed = new Map(details.map((record) => [record.key, record]))
+    const tiles = this.renderer.ohmRecords(spec.id).filter((record) => {
+      const detail = detailed.get(record.key)
+      return !detail || /Polygon$/.test(record.geometry?.type ?? '') && !/Polygon$/.test(detail.geometry?.type ?? '')
+    })
+    const polygonKeys = new Set(tiles.filter((record) => /Polygon$/.test(record.geometry?.type ?? '')).map((record) => record.key))
+    return [...tiles.filter((record) => !polygonKeys.has(record.key) || /Polygon$/.test(record.geometry?.type ?? '')),
+      ...details.filter((record) => !polygonKeys.has(record.key))]
+  }
+
+  private nearRecords(spec: OverlaySpec, center: LatLng, records = this.spatialRecords(spec)): OverlayRecord[] {
+    if (spec.source.kind !== 'openhistoricalmap') return records
+    const position = `${center.lat.toFixed(5)},${center.lng.toFixed(5)}`
+    const cached = this.ohmNear.get(spec.id)
+    const radius = this.host.radiusM()
+    const near = records.filter(({ geometry }) => geometryDistance(geometry, center) <= radius)
+    if (near.length && this.host.map()?.getBounds().contains([center.lng, center.lat])) {
+      this.ohmNear.set(spec.id, { position, records: near })
+      return near
+    }
+    return cached?.position === position ? cached.records : near
   }
 
   private shownRecords(spec: OverlaySpec, window = this.timelineWindow()): OverlayRecord[] {
@@ -572,12 +547,12 @@ export class OverlayController {
   }
 
   private drawAll(): void {
-    this.lookupRevision++
     this.windowKey = JSON.stringify(this.timelineWindow() ?? null)
     for (const spec of this.specs) this.draw(spec.id)
     this.renderer.order(this.specs.map((spec) => spec.id))
     const prefs = this.prefs()
     this.renderer.applyView({ baseShow: prefs.baseShow, showAll: prefs.showAll }, this.visibleIds(), this.host.map()?.getContainer())
+    this.host.timeChanged?.()
   }
 
   private refreshOnline(): void {
@@ -613,11 +588,14 @@ export class OverlayController {
     const radiusM = this.host.radiusM()
     return this.specs.filter((spec) => spec.ai).map((spec) => {
       const online = !!onlineAdapter(spec)
+      const spatial = this.spatialRecords(spec)
       return {
         spec,
         online,
-        records: this.shownRecords(spec, window),
-        ...(online && center ? { nearby: this.nearbyFor(spec, center, radiusM, window) } : {}),
+        records: recordsInWindow(spec, spatial, window),
+        ...(center && spec.source.kind === 'openhistoricalmap'
+          ? { around: recordsInWindow(spec, this.nearRecords(spec, center, spatial), window) } : {}),
+        ...(online && center && spec.source.kind !== 'openhistoricalmap' ? { nearby: this.nearbyFor(spec, center, radiusM, window) } : {}),
       }
     })
   }
@@ -635,7 +613,7 @@ export class OverlayController {
       return [{ layer: spec, label: pick.label, props: pick.props, note: globalNote(overlayNoteKey(spec, { key: pick.key, row: row ? Number(row) : undefined })) }]
     }) : []
     return {
-      nearby: overlayNearbyLines(layers, this.host.position(), this.host.radiusM(), limits, timeLabel),
+      nearby: overlayNearbyLines(layers, this.host.position(), this.host.radiusM(), limits, timeLabel, this.aiWindow()),
       leg: (plan, index) => overlayLegLines(layers, legPath(plan, index), this.host.corridorM(), limits),
       tail: [...overlayPickLines(picks), ...lookupLines(this.host.lookupPicks?.() ?? prefs.lookupPicks)],
     }
@@ -655,7 +633,11 @@ export class OverlayController {
     const radiusM = this.host.radiusM()
     const sections: HTMLElement[] = []
     for (const spec of this.specs.filter((item) => item.visible)) {
-      const near = pointsWithin(this.shownRecords(spec), center, radiusM)
+      const records = recordsInWindow(spec, this.nearRecords(spec, center), this.timelineWindow())
+      const areas = shapesContaining(records, center).map((record) => ({ record, distance: 0, direction: '所在区域' }))
+      const roads = linesWithin(records, center, radiusM).map(({ record, distance }) => ({ record, distance, direction: '附近线路' }))
+      const near = [...areas, ...pointsWithin(records, center, radiusM), ...roads]
+        .filter((item, index, all) => all.findIndex((candidate) => candidate.record.key === item.record.key) === index)
       const online = !!onlineAdapter(spec)
       const server = online ? this.nearby.get(spec.id)?.value : undefined
       const total = server && typeof server === 'object' ? server.total : near.length
@@ -672,10 +654,10 @@ export class OverlayController {
         row.dataset.ovLayer = spec.id
         row.dataset.ovKey = record.key
         row.innerHTML = `<span class="tm-ov-near-title">${esc(recordTitle(spec, record))}</span>
-          <span class="tm-ov-near-meta">${esc([...shownFields(spec, record.props, 'list').map(([label, value]) => `${label} ${value}`), `${formatDistance(distance)} · ${direction}`].join(' · '))}</span>`
+          <span class="tm-ov-near-meta">${esc([...shownFields(spec, record.props, 'list').map(([label, value]) => `${label} ${value}`), `${direction}${distance ? ` · ${formatDistance(distance)}` : ''}`].join(' · '))}</span>`
         row.addEventListener('click', () => {
           if (record.geometry?.type === 'Point') this.host.flyTo(record.geometry.coordinates[0], record.geometry.coordinates[1])
-          this.showDetail({ layerId: spec.id, record })
+          this.showDetail({ layerId: spec.id, record, at: center })
         })
         section.append(row)
       }
@@ -775,6 +757,14 @@ export class OverlayController {
       const online = !!onlineAdapter(spec)
       const open = this.expanded.has(spec.id)
       const menu = this.menuFor === spec.id
+      const geometries = new Set(open ? this.allRecords(spec).map((record) => record.geometry?.type) : [])
+      const parts: Array<[OverlayGeometryPart, string]> = [
+        ['fill', '区域填色'], ['line', '边界与线路'], ['point', '地点'],
+      ]
+      const shownParts = spec.source.kind === 'openhistoricalmap' ? parts : parts.filter(([part]) => {
+        const type = part === 'fill' ? 'Polygon' : part === 'line' ? 'LineString' : 'Point'
+        return geometries.has(type as import('geojson').Geometry['type']) || geometries.has(`Multi${type}` as import('geojson').Geometry['type'])
+      })
       const legend = open ? this.renderer.legend(spec.id) : []
       const [from, to] = spec.timeRange ? rangeText(spec.timeRange) : ['', '']
       const limits = this.host.limits()
@@ -800,7 +790,9 @@ export class OverlayController {
         </div>` : ''}
         ${this.deleting === spec.id ? `<div class="tm-ov-confirm">删除这一层？（笔记保留）<button type="button" data-ov-do="delete-yes">删除</button><button type="button" data-ov-do="delete-no">取消</button></div>` : ''}
         ${open ? `<div class="tm-ov-settings">
-          <label>显示方式 <select data-ov-mode>${MODE_LABELS.map(([value, label]) => `<option value="${value}"${value === spec.display.mode ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+          ${shownParts.some(([part]) => part === 'point') && spec.source.kind !== 'openhistoricalmap' ? `<label>显示方式 <select data-ov-mode>${MODE_LABELS.map(([value, label]) => `<option value="${value}"${value === spec.display.mode ? ' selected' : ''}>${label}</option>`).join('')}</select></label>` : ''}
+          ${shownParts.length ? `<div class="tm-ov-geometry-parts">${shownParts.map(([part, label]) =>
+            `<label class="tm-ov-check"><input type="checkbox" data-ov-part="${part}" ${spec.display.parts?.[part] !== false ? 'checked' : ''}> ${label}</label>`).join('')}</div>` : ''}
           <label>透明度 <input type="range" min="0.1" max="1" step="0.05" value="${spec.display.opacity}" data-ov-opacity> <span>${Math.round(spec.display.opacity * 100)}%</span></label>
           ${spec.display.mode === 'heat' ? `<label>热力半径 <input type="range" min="5" max="60" step="1" value="${spec.display.heatRadius}" data-ov-radius></label>` : ''}
           ${layerHasTime(spec) ? `<label>${timeModeOf(spec) === 'fixed' ? '这一层的时段' : '时间范围'} <input data-ov-range="start" value="${esc(from)}"> ～ <input data-ov-range="end" value="${esc(to)}"></label>` : ''}
@@ -958,7 +950,10 @@ export class OverlayController {
     const id = this.itemId(target)
     const spec = id ? this.spec(id) : undefined
     if (!spec) return
-    if (target.matches('[data-ov-mode]')) {
+    if (target.matches('[data-ov-part]')) {
+      const part = target.getAttribute('data-ov-part') as OverlayGeometryPart
+      void this.updateSpec(spec.id, { display: { ...spec.display, parts: { ...spec.display.parts, [part]: target.checked } } })
+    } else if (target.matches('[data-ov-mode]')) {
       void this.updateSpec(spec.id, { display: { ...spec.display, mode: target.value as OverlayDisplayMode } }).then(() => this.renderPanel())
     } else if (target.matches('[data-ov-opacity]')) {
       void this.updateSpec(spec.id, { display: { ...spec.display, opacity: Number(target.value) } }).then(() => this.renderPanel())
@@ -1230,6 +1225,7 @@ export class OverlayController {
     }
     this.loaders.get(id)?.disable()
     this.loaders.delete(id)
+    this.ohmNear.delete(id)
     this.fileRecords.delete(id)
     this.tables.delete(id)
     this.nearby.delete(id)
@@ -1364,9 +1360,25 @@ export class OverlayController {
 
   // ── record card ────────────────────────────────────────────────────────────
 
+  placeRecords(at: LatLng, radiusM: number): Array<{ layerId: string; key: string; label: string }> {
+    const result: Array<{ layerId: string; key: string; label: string }> = []
+    if (!this.prefs().showAll) return result
+    for (const spec of this.specs) {
+      if (!spec.visible) continue
+      const records = recordsInWindow(spec, this.spatialRecords(spec), this.timelineWindow())
+      const near = [...shapesContaining(records, at), ...pointsWithin(records, at, radiusM).map(({ record }) => record)]
+      for (const record of near) result.push({ layerId: spec.id, key: record.key, label: `${recordTitle(spec, record)} · ${spec.name}` })
+    }
+    return result.filter((row, index) => result.findIndex((item) => item.layerId === row.layerId && item.key === row.key) === index)
+  }
+
+  openPlaceRecord(layerId: string, key: string, at: LatLng): void {
+    void this.openRecord(layerId, key, at)
+  }
+
   private async openRecord(layerId: string, key: string, at?: LatLng, overview?: OverlayRecord): Promise<void> {
     const spec = this.spec(layerId)
-    const record = spec ? this.allRecords(spec).find((item) => item.key === key) ?? overview
+    const record = spec ? this.allRecords(spec).find((item) => item.key === key) ?? overview ?? this.ohmNear.get(spec.id)?.records.find((item) => item.key === key)
       ?? (spec.source.kind === 'openhistoricalmap' ? this.renderer.ohmRecords(spec.id).find((item) => item.key === key) : undefined) : undefined
     if (!spec || !record) return
     this.showDetail({ layerId, record, at })
@@ -1376,6 +1388,7 @@ export class OverlayController {
     const spec = this.spec(detail.layerId)
     if (!spec) return
     const adapter = onlineAdapter(spec)
+    this.chooserOpen = false
     this.detail = detail
     if (adapter?.fetchRecord && spec.fields.id && !detail.full) {
       detail.loading = true
@@ -1398,13 +1411,27 @@ export class OverlayController {
 
   /** Close the record details in the inspector (also called when the host shows something else). */
   closeCard(): void {
-    if (!this.detail) return
+    if (!this.detail && !this.chooserOpen) return
+    this.chooserOpen = false
     this.detail = undefined
     this.host.closeDetail(this.card)
   }
 
   private detailProps(detail: Detail): Record<string, unknown> {
     return detail.full ?? detail.record.props
+  }
+
+  private recordLinks(spec: OverlaySpec, props: Record<string, unknown>): Array<{ label: string; url: string }> {
+    const links = new Map<string, string>()
+    for (const [key, value] of Object.entries(props)) {
+      const url = typeof value === 'string' ? webUrl(value) : undefined
+      if (url && !links.has(url)) links.set(url, key === 'source_url' ? '来源记录' : spec.fieldMeta?.[key]?.label ?? key)
+    }
+    const target = recordTarget(spec, { key: '', geometry: null, props }, { lat: 0, lng: 0 })
+    const wikipedia = wikipediaPageOf(target.wikipedia)
+    if (wikipedia) links.set(`https://${wikipedia.lang}.wikipedia.org/wiki/${encodeURIComponent(wikipedia.title)}`, '维基百科')
+    if (target.wikidata) links.set(`https://www.wikidata.org/wiki/${target.wikidata}`, 'Wikidata')
+    return [...links].map(([url, label]) => ({ label, url }))
   }
 
   /** Record details in the right-hand inspector, laid out like place details. */
@@ -1419,19 +1446,19 @@ export class OverlayController {
     const time = detail.record.time ? timeText(detail.record.time) : undefined
     const point = detail.record.geometry?.type === 'Point'
     const rows = shownFields({ ...spec, columns }, props, 'detail', columns)
+    const links = this.recordLinks(spec, props)
     this.card.innerHTML = `
       <header class="tm-head"><strong>${esc(recordTitle(spec, { ...detail.record, props }))}</strong>
         <div class="tm-head-actions"><button type="button" data-ov-card-close title="关闭">×</button></div></header>
       <div class="tm-place-body">
         <div class="tm-place-detail-meta">${esc(spec.name)}${detail.record.row !== undefined ? ` · 第 ${detail.record.row} 行` : ''}${time ? ` · ${esc(time)}` : ''}</div>
-        ${point || spec.source.kind === 'openhistoricalmap' ? `<div class="tm-place-actions">
-          ${point ? '<button type="button" data-ov-card-center>居中</button>' : ''}
-          ${spec.source.kind === 'openhistoricalmap' && /^(node|way|relation)\/[1-9]\d*$/.test(detail.record.key)
-            ? `<a class="tm-mini-btn" href="https://www.openhistoricalmap.org/${detail.record.key}" target="_blank" rel="noreferrer">打开原记录</a>` : ''}
-        </div>` : ''}
+        ${point ? '<div class="tm-place-actions"><button type="button" data-ov-card-center>居中</button></div>' : ''}
+        <h4>来源资料</h4>
         ${detail.loading ? '<p class="tm-ov-muted">正在取整条记录…</p>' : ''}
         ${detail.error ? `<p class="tm-ov-warn">${esc(detail.error)}</p>` : ''}
-        <table class="tm-ov-fields">${rows.map(([label, value]) => `<tr><th>${esc(label)}</th><td>${esc(value)}</td></tr>`).join('')}</table>
+        <table class="tm-ov-fields">${rows.filter(([, value]) => !webUrl(value)).map(([label, value]) => `<tr><th>${esc(label)}</th><td>${esc(value)}</td></tr>`).join('')}</table>
+        <h4>链接</h4>
+        ${links.length ? `<ul class="tm-source-links">${links.map(({ label, url }) => `<li><a href="${esc(url)}" target="_blank" rel="noreferrer">${esc(label)} ↗</a></li>`).join('')}</ul>` : '<p class="tm-ov-muted">暂无链接</p>'}
         <div class="tm-place-note"><label>我的笔记</label>
           <textarea data-ov-note data-ov-note-key="${esc(noteKey)}" placeholder="写下这条记录的笔记…">${esc(globalNote(noteKey) ?? '')}</textarea></div>
         <label class="tm-ov-pick"><input type="checkbox" data-ov-pick${picked ? ' checked' : ''}${detail.loading ? ' disabled' : ''}> 给 AI（这一条勾了“给 AI”的列和笔记）</label>

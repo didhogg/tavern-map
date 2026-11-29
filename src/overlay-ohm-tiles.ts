@@ -2,11 +2,13 @@ import type { Feature } from 'geojson'
 import type { ExpressionSpecification, FilterSpecification } from 'maplibre-gl'
 import type { OverlayRecord, OverlaySpec, OverlayTimeSpan } from './overlay-types'
 
+export const OHM_ADMIN_TILES = 'https://vtiles.openhistoricalmap.org/maps/ohm_admin/{z}/{x}/{y}'
 export const OHM_TILES = 'https://vtiles.openhistoricalmap.org/maps/ohm/{z}/{x}/{y}.pbf'
 
 // General tileset layers. Boundaries and settlements are available at regional scales,
 // with streets and individual sites added by the tileset at closer zooms.
 export const OHM_PARTS = [
+  ['boundaries', 'fill'],
   ['land_ohm_lines', 'line'],
   ['place_areas', 'fill'],
   ['landuse_areas', 'fill'],
@@ -45,7 +47,7 @@ export function ohmTileRecord(feature: Feature, sourceLayer: string): OverlayRec
   const key = kind ? `${kind}/${Math.abs(p.osm_id)}` : `tile:${sourceLayer}:${p.osm_id}`
   const start = p.start_decdate ?? -Infinity
   const end = p.end_decdate ?? Infinity
-  const category = p.type || p.class || '历史要素'
+  const category = sourceLayer === 'boundaries' ? '历史区域' : p.type || p.class || '历史要素'
   return {
     key,
     geometry: feature.geometry,
@@ -53,6 +55,8 @@ export function ohmTileRecord(feature: Feature, sourceLayer: string): OverlayRec
       id: key,
       name: p.name_zh || p.name || p.name_en || category,
       category,
+      wikidata: p.wikidata,
+      wikipedia: p.wikipedia,
       start_date: p.start_date,
       end_date: p.end_date,
       ...(kind ? { source_url: `https://www.openhistoricalmap.org/${key}` } : {}),

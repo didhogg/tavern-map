@@ -85,10 +85,13 @@ export type OverlayOpenHistoricalMapSource = { kind: 'openhistoricalmap' }
 export type OverlaySource = OverlayOpenHistoricalMapSource | OverlayFileSource | OverlaySocrataSource | OverlayGeoJSONUrlSource | OverlayWikidataQuerySource
 export type OverlaySourceKind = OverlaySource['kind']
 
+export type OverlayGeometryPart = 'fill' | 'line' | 'point'
+
 export type OverlayDisplayMode = 'point' | 'heat' | 'shape'
 
 export type OverlayDisplay = {
   mode: OverlayDisplayMode
+  parts?: Partial<Record<OverlayGeometryPart, boolean>>
   /** 0..1 */
   opacity: number
   /** Heatmap radius in pixels at zoom 15. */
@@ -192,6 +195,7 @@ export type OverlayPrefs = {
   picks: OverlayPick[]
   /** Lookup tab (0.16.0): the selected preset, and lookup results picked for the AI. */
   lookupPreset?: string
+  lookupContent?: string[]
   lookupPicks: LookupPick[]
 }
 
@@ -243,6 +247,7 @@ export function normalizeOverlayPrefs(value: unknown): OverlayPrefs {
     picks,
     ...(typeof raw.lookupPreset === 'string' ? { lookupPreset: raw.lookupPreset } : {}),
     lookupPicks,
+    ...(Array.isArray(raw.lookupContent) ? { lookupContent: raw.lookupContent.filter((field): field is string => typeof field === 'string') } : {}),
   }
 }
 

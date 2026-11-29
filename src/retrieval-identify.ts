@@ -3,7 +3,8 @@
  */
 import type { MapGeoJSONFeature } from 'maplibre-gl'
 import { displayValue, recordTitle } from './overlay-fields'
-import type { OverlayRecord, OverlaySpec } from './overlay-types'
+import { placeKey } from './geo'
+import { overlayNoteKey, type OverlayRecord, type OverlaySpec } from './overlay-types'
 import type { LookupTarget } from './retrieval-types'
 import { wikidataIdOf, wikipediaPageOf } from './retrieval-wikidata'
 import type { Place } from './types'
@@ -28,22 +29,30 @@ export function placeTarget(place: Place): LookupTarget {
   const props: Record<string, unknown> = { ...(place.tags ?? {}), ...(place.category ? { category: place.category } : {}) }
   return {
     key: `real:${place.id}`,
+    noteKey: `place:${placeKey(place)}`,
     source: 'real',
     layer: '现实地图',
     label: place.nameZh || place.name,
     lat: place.lat,
     lng: place.lng,
     props,
+    localRows: [place.category ? { kind: '现实资料', propLabel: '类型', value: place.category } : undefined,
+      place.address ? { kind: '现实资料', propLabel: '地址', value: place.address } : undefined]
+      .filter((row): row is NonNullable<typeof row> => !!row),
     ...linksOf(props),
   }
 }
 
 /** An overlay record. Points use their own position, other shapes the click position. */
 export function recordTarget(spec: OverlaySpec, record: OverlayRecord, click: { lat: number; lng: number }): LookupTarget {
-  const point = record.geometry?.type === 'Point' ? record.geometry.coordinates : undefined
+  const coordinates = record.geometry
+  const point = coordinates?.type === 'Point' ? coordinates.coordinates
+    : coordinates?.type === 'LineString' ? coordinates.coordinates[0]
+      : coordinates?.type === 'MultiLineString' ? coordinates.coordinates[0]?.[0] : undefined
   const name = spec.fields.name ? record.props[spec.fields.name] : undefined
   return {
     key: `overlay:${spec.id}:${record.key}`,
+    noteKey: overlayNoteKey(spec, record),
     source: 'overlay',
     layer: spec.name,
     label: name !== undefined && name !== null && name !== '' ? displayValue(name) : recordTitle(spec, record),

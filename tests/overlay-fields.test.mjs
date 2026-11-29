@@ -147,3 +147,16 @@ test('settings: 0.12.0 three-way modes become the independent switches', () => {
   assert.deepEqual(kept.cursor, { year: -43 })
   assert.equal(kept.picks.length, 1)
 })
+
+test('route crossing a historical area or line uses the geometry, even when neither stop is inside', () => {
+  const layer = spec({ fields: { name: 'name' } })
+  const records = [
+    { key: 'area', props: { name: 'Historic district' }, geometry: { type: 'Polygon', coordinates: [[[0.004, -0.001], [0.006, -0.001], [0.006, 0.001], [0.004, 0.001], [0.004, -0.001]]] } },
+    { key: 'road', props: { name: 'Trade road' }, geometry: { type: 'LineString', coordinates: [[0.008, -0.001], [0.008, 0.001]] } },
+    { key: 'far-road', props: { name: 'Distant road' }, geometry: { type: 'LineString', coordinates: [[0.008, 0.01], [0.008, 0.02]] } },
+  ]
+  const text = overlayLegLines([{ spec: layer, records, online: false }], [[0, 0], [0.01, 0]], 20, { nearbyMax: 5, routeMax: 5 }).join('\n')
+  assert.match(text, /areas along this leg: Historic district/)
+  assert.match(text, /lines along this leg: Trade road/)
+  assert.doesNotMatch(text, /Distant road/)
+})

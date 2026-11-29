@@ -10,6 +10,7 @@ import {
 import { cacheGet, cachePut, wikiCacheKey, wikiFullCacheKey } from './cache'
 import { buildContext, estimateTokens, realPartAutomatic } from './context'
 import { overlayOnlyBlock } from './overlay-context'
+import { geometryDistance, geometryIntersectsBox } from './overlay-query'
 import { OverlayController } from './overlay-ui'
 import type { OverlayPrefs } from './overlay-types'
 import { buildLayerContext, buildMapContexts } from './layer-context'
@@ -61,7 +62,7 @@ import type {
 import { wikiArticleLink, wikiLangLinks, wikiNearby, wikiPage, wikiPageFull, wikiRelated } from './wiki'
 import { baseTarget, placeTarget } from './retrieval-identify'
 import { LookupPanel } from './retrieval-ui'
-import type { LookupAreaEntry } from './retrieval-types'
+import type { LookupArea, LookupAreaEntry } from './retrieval-types'
 
 const PANEL_ID = 'tm-panel'
 const WIKI_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -1211,7 +1212,7 @@ export class MapUI {
       this.drawActiveRoute()
       this.updatePoiSource()
       this.overlay?.onStyleLoad()
-      this.lookup?.showMarkers()
+      this.lookup?.geometryChanged()
     })
     map.once('load', () => this.drawRadius())
     map.once('idle', () => this.drawRadius())
@@ -1270,8 +1271,8 @@ export class MapUI {
     void this.overlay.start()
     this.lookup = new LookupPanel({
       langs: () => [...new Set([this.settings.wikiDisplayLang, ...this.settings.wikiLangs].filter((lang): lang is NonNullable<typeof lang> => !!lang))],
-      overlays: (area) => this.overlay?.lookupArea(area) ?? [],
-      overlaysRevision: () => this.overlay?.lookupRevision ?? 0,
+      entries: (area) => [...this.realLookupEntries(area), ...(this.overlay?.lookupArea(area) ?? [])],
+      targetVisible: (key) => key.startsWith('overlay:') ? !!this.overlay?.lookupTargetVisible(key) : this.settings.overlay.baseShow,
       context: () => {
         const bounds = this.map?.getBounds()
         return {
@@ -1288,9 +1289,6 @@ export class MapUI {
       toast: (text) => this.toast(text),
       flyTo: (lng, lat) => this.map?.flyTo({ center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15) }),
       openWiki: (lang, title) => void this.openWiki({ lang, title, pageId: 0, dist: 0 }),
-      addLayer: async (draft) => { await this.overlay?.addLookupLayer(draft) },
-      addAreaLayer: async (name, entries, labels) => { await this.overlay?.addLookupArea(name, entries, labels) },
-      showArea: (entries, selected) => this.drawLookupMarkers(entries, selected),
       dialogHost: () => (this.panelEl?.querySelector('.tm-map-shell')?.closest('.tm-panel') as HTMLElement | null) ?? this.panelEl ?? document.body,
     })
     // A restored place can be rendered before the map and lookup panel exist.
@@ -1618,10 +1616,6 @@ export class MapUI {
       return
     }
     if (this.mapTool === 'draw') return
-    if (this.tab === 'lookup' && this.map?.getLayer('tm-lookup-markers')) {
-      const hit = this.map.queryRenderedFeatures(event.point, { layers: ['tm-lookup-markers'] })[0]
-      if (hit?.properties?.id) { this.lookup?.selectArea(String(hit.properties.id), true); return }
-    }
     if (poi) { this.openPlace(poi); return }
     if (this.overlay?.clickMap(event)) return
     if (this.handlePoiMapClick(event)) return
@@ -1644,38 +1638,27 @@ export class MapUI {
     }).catch(() => undefined)
   }
 
-  private drawLookupMarkers(entries: readonly LookupAreaEntry[], selected?: string): void {
+  private realLookupEntries(area: LookupArea): LookupAreaEntry[] {
     const map = this.map
-    if (!map || !this.mapStyleReady) return
-    const source = map.getSource('tm-lookup-markers') as GeoJSONSource | undefined
-    const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: entries.map((entry) => ({
-      type: 'Feature', geometry: { type: 'Point', coordinates: [entry.lng, entry.lat] },
-      properties: { id: entry.id, selected: entry.id === selected },
-    })) }
-    if (source) { source.setData(data); return }
-    if (!entries.length) return
-    for (const active of [false, true]) {
-      const canvas = document.createElement('canvas')
-      canvas.width = canvas.height = 22
-      const context = canvas.getContext('2d')
-      if (!context) return
-      context.beginPath()
-      context.moveTo(11, 2); context.lineTo(20, 11); context.lineTo(11, 20); context.lineTo(2, 11)
-      context.closePath()
-      context.fillStyle = active ? '#ffe6aa' : '#ac662e'
-      context.strokeStyle = active ? '#111921' : '#fff3d7'
-      context.lineWidth = 2
-      context.fill(); context.stroke()
-      const image = active ? 'tm-lookup-diamond-active' : 'tm-lookup-diamond'
-      if (!map.hasImage(image)) map.addImage(image, context.getImageData(0, 0, 22, 22))
+    if (!map || !this.mapStyleReady || !this.settings.overlay.baseShow) return []
+    const layers = map.getStyle().layers.filter(({ id }) => !id.startsWith('tm-')
+      || ['tm-poi-point', 'tm-poi-label', 'tm-route-poi-point'].includes(id)).map(({ id }) => id)
+    const center = area.kind === 'circle' ? area : { lat: (area.north + area.south) / 2, lng: (area.west + area.east) / 2 }
+    const entries = new Map<string, LookupAreaEntry>()
+    for (const feature of map.queryRenderedFeatures(undefined, { layers })) {
+      if (area.kind === 'view' && !geometryIntersectsBox(feature.geometry, area)) continue
+      const distance = geometryDistance(feature.geometry, center)
+      if (!Number.isFinite(distance) || area.kind === 'circle' && distance > area.radiusM) continue
+      const poiId = feature.layer.id.startsWith('tm-') ? String(feature.properties?.id ?? '') : ''
+      const poi = poiId ? this.poisById.get(poiId) ?? this.routePoiById.get(poiId) : undefined
+      const at = map.getCenter()
+      const target = poi ? placeTarget(poi) : baseTarget(feature, at, this.settings.wikiLangs)
+      if (!target || (entries.get(target.key)?.dist ?? Infinity) <= distance) continue
+      const category = String(target.props.category || target.props.class || target.props.subclass || target.layer)
+      entries.set(target.key, { id: target.key, target, label: target.label, lat: target.lat, lng: target.lng,
+        dist: distance, claims: { P31: [category] } })
     }
-    map.addSource('tm-lookup-markers', { type: 'geojson', data })
-    map.addLayer({ id: 'tm-lookup-markers', type: 'symbol', source: 'tm-lookup-markers', layout: {
-      'icon-image': ['case', ['boolean', ['get', 'selected'], false], 'tm-lookup-diamond-active', 'tm-lookup-diamond'],
-      'icon-allow-overlap': true, 'icon-ignore-placement': true,
-      'icon-size': ['case', ['boolean', ['get', 'selected'], false], 1, 0.66],
-      'symbol-sort-key': ['case', ['boolean', ['get', 'selected'], false], 1, 0],
-    } })
+    return [...entries.values()]
   }
 
   private scheduleRefresh(delay = 650): void {
@@ -2621,10 +2604,60 @@ export class MapUI {
       const wikipedia = realLinks(place).find((url) => wikiArticleLink(url))
       return { ...target, wikipedia: target.wikipedia ?? wikipedia }
     })
+    source.append(this.placeOverlayLinks(place))
     this.placeInfoEl.replaceChildren(source, links, ...(lookup ? [lookup] : []))
     this.placeInfoEl.dataset.placeKey = key
     this.placeInfoEl.hidden = false
     this.panelEl.querySelector('#tm-place-note-ai')!.replaceChildren(this.realPlaceCheck(place, 'note'))
+  }
+
+  private placeOverlayLinks(place: Place): HTMLElement {
+    type Association = { layerId: string; key: string; label: string }
+    const storageKey = `real-overlay-links:${placeKey(place)}`
+    let saved: Association[] = []
+    try {
+      const data: unknown = JSON.parse(globalNote(storageKey) ?? '[]')
+      if (Array.isArray(data)) saved = data.filter((item): item is Association =>
+        !!item && typeof item.layerId === 'string' && typeof item.key === 'string' && typeof item.label === 'string')
+    } catch { /* Ignore an invalid association list. */ }
+    const section = document.createElement('details')
+    section.className = 'tm-place-overlay-links'
+    const summary = document.createElement('summary')
+    summary.textContent = saved.length ? `关联叠加记录 · ${saved.length}` : '关联叠加记录'
+    section.append(summary)
+    const update = (items: Association[]) => {
+      setGlobalNote(storageKey, JSON.stringify(items))
+      const next = this.placeOverlayLinks(place) as HTMLDetailsElement
+      next.open = true
+      section.replaceWith(next)
+      next.querySelector('summary')?.focus()
+    }
+    const matches = (left: Association, right: Association) => left.layerId === right.layerId && left.key === right.key
+    for (const item of saved) {
+      const row = document.createElement('div')
+      row.className = 'tm-lookup-actions'
+      row.append(this.miniButton(item.label, () => this.overlay?.openPlaceRecord(item.layerId, item.key, place)),
+        this.miniButton('解除', () => update(saved.filter((entry) => !matches(item, entry)))))
+      section.append(row)
+    }
+    const options = document.createElement('select')
+    options.setAttribute('aria-label', '选择要关联的叠加记录')
+    const add = this.miniButton('关联', () => {
+      const choice = candidates[Number(options.value)]
+      if (choice) update([...saved, choice])
+    })
+    let candidates: Association[] = []
+    section.addEventListener('toggle', () => {
+      if (!section.open) return
+      candidates = (this.overlay?.placeRecords(place, this.settings.radiusM) ?? []).filter((item) => !saved.some((entry) => matches(item, entry)))
+      options.replaceChildren(new Option(candidates.length ? '选择附近或所在区域的记录' : '没有可关联的已显示记录', ''),
+        ...candidates.map((entry, index) => new Option(entry.label, String(index))))
+      add.disabled = true
+    })
+    options.addEventListener('change', () => { add.disabled = options.value === '' })
+    add.disabled = true
+    section.append(options, add)
+    return section
   }
 
   private renderPlaceSourceLinks(place: Place, root: HTMLElement): void {

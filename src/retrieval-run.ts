@@ -198,7 +198,8 @@ export async function runPreset(
   const time = lookupTime(preset, context)
   const base = { presetId: preset.id, presetName: preset.name, target: target ?? areaTarget(context), time, fetchedAt: Date.now() }
   const localRows = filterLookupRows(target?.localRows ?? [], time, preset.includePlaceHistory)
-  if (preset.appliesTo === 'entity' && !entityId && !target?.localRows?.length) throw new Error('没认出点中的是哪个 Wikidata 条目，可以在上面手动输入名字或编号')
+  const hasLocal = !!target?.localRows?.length
+  if (preset.appliesTo === 'entity' && !entityId && !hasLocal) throw new Error('没认出点中的是哪个 Wikidata 条目，可以在上面手动输入名字或编号')
   // Links still open when the entry cannot be read (they need only a name or an id).
   const entity = entityId
     ? await database.entity(entityId, context.langs).catch((error: unknown) => { if (preset.kind === 'links' || localRows.length) return undefined; throw error })
@@ -209,7 +210,7 @@ export async function runPreset(
     return { ...base, entity, columns: [], rows: [], links: linkUrls(preset.links ?? [], place, entityId) }
   }
   const summary = entity && preset.blocks.includes('summary') && (!time || !preset.includePlaceHistory) ? await database.text(entity).catch(() => undefined) : undefined
-  if (preset.kind === 'entity' || !entity && target?.localRows?.length) {
+  if (preset.kind === 'entity' || !entity && hasLocal) {
     const rows = entity ? await database.facts(entity.id, preset.properties ?? [], context.langs).catch((error: unknown) => { if (localRows.length) return []; throw error }) : []
     return { ...base, entity, summary, columns: ['prop', 'propLabel', 'value', 'valueLabel', 'start', 'end'], rows: withWhen([...localRows, ...filterLookupRows(rows, time)]) }
   }
@@ -238,7 +239,7 @@ function areaTarget(context: LookupContext): LookupTarget {
   return { key: 'area', source: 'base', layer: '视野', label: '当前视野', lat: (south + north) / 2, lng: (west + east) / 2, props: {} }
 }
 
-function webUrl(value?: string): string | undefined {
+export function webUrl(value?: string): string | undefined {
   if (!value || !/^https?:\/\//i.test(value)) return undefined
   try {
     const url = new URL(value)
@@ -259,7 +260,7 @@ export function lookupRowLink(row: LookupRow): { url: string; id?: string; sourc
     if (url) return { url, wiki: wikipediaPageOf(url), source }
   }
   if (row.prop === 'P18' && row.value) return { url: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(row.value)}`, source }
-  return source ? { url: source, wiki: wikipediaPageOf(source) } : undefined
+  return undefined
 }
 
 export function lookupRowLabel(row: LookupRow): string {

@@ -28,6 +28,8 @@ export type LookupTarget = {
   /** lat/lng is only where the user clicked, not the thing's own place (a hand-named entry). */
   approximate?: boolean
   localRows?: LookupRow[]
+  noteKey?: string
+  sourceLinks?: LookupLink[]
 }
 
 /** Where a query variable takes its value from (the registry is VARIABLE_SOURCES). */
@@ -189,6 +191,8 @@ export type LookupPick = {
   target: string
   time?: string
   window?: string
+  scopeKey?: string
+  recordKey?: string
   fromArea?: boolean
   targetId?: string
   lines: string[]

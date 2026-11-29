@@ -8,8 +8,8 @@ import type { ExpressionSpecification, GeoJSONSource, LayerSpecification, Map as
 import { colorFor } from './layer-import'
 import { isEmptyValue } from './overlay-detect'
 import { recordTitle } from './overlay-fields'
-import { OHM_PARTS, OHM_TILES, ohmTileFilter, ohmTileRecord } from './overlay-ohm-tiles'
-import type { OverlayRecord, OverlaySpec, OverlayTimeSpan } from './overlay-types'
+import { OHM_ADMIN_TILES, OHM_PARTS, OHM_TILES, ohmTileFilter, ohmTileRecord } from './overlay-ohm-tiles'
+import type { OverlayGeometryPart, OverlayRecord, OverlaySpec, OverlayTimeSpan } from './overlay-types'
 
 const PREFIX = 'tm-ov-'
 const POINT_FILTER: ExpressionSpecification = ['==', ['geometry-type'], 'Point']
@@ -22,6 +22,7 @@ type OverlayHit = { layerId: string; key: string; record?: OverlayRecord }
 export const overlaySourceId = (id: string) => `${PREFIX}${id}`
 const layerId = (id: string, part: Part) => `${PREFIX}${id}-${part}`
 export const ohmSourceId = (id: string) => `${PREFIX}${id}-tiles`
+export const ohmAdminSourceId = (id: string) => `${PREFIX}${id}-admin`
 const ohmLayerId = (id: string, index: number, label = false) => `${PREFIX}${id}-ohm${index}${label ? 'label' : ''}`
 const partIds = (map: MapLibreMap, id: string) => [
   ...(map.getSource(ohmSourceId(id)) ? OHM_PARTS.flatMap((_, index) => [ohmLayerId(id, index), ohmLayerId(id, index, true)]) : []),
@@ -78,6 +79,7 @@ function colorExpression(colors: Array<[string, string]>): ExpressionSpecificati
 }
 
 export class OverlayRenderer {
+  private displays = new Map<string, OverlaySpec['display']>()
   private hiddenBase = new Map<string, 'visible' | 'none'>()
   private showOverlays = true
   private colors = new Map<string, Map<string, string>>()
@@ -120,6 +122,7 @@ export class OverlayRenderer {
   render(spec: OverlaySpec, records: OverlayRecord[], visible: boolean, window?: OverlayTimeSpan, detailReady = true): void {
     const map = this.map()
     if (!map) return
+    this.displays.set(spec.id, spec.display)
     const sourceId = overlaySourceId(spec.id)
     const data = overlayFeatures(spec, records)
     const source = map.getSource(sourceId) as GeoJSONSource | undefined
@@ -212,6 +215,8 @@ export class OverlayRenderer {
         attribution: '<a href="https://www.openhistoricalmap.org/copyright" target="_blank" rel="noreferrer">© OpenHistoricalMap contributors</a>' })
       this.ohmStyled.delete(spec.id)
     }
+    const adminSource = ohmAdminSourceId(spec.id)
+    if (!map.getSource(adminSource)) map.addSource(adminSource, { type: 'vector', tiles: [OHM_ADMIN_TILES], maxzoom: 20 })
     const { opacity, labels, minZoom } = spec.display
     const filter = ohmTileFilter(spec, window)
     const maxzoom = detailReady ? minZoom : 24
@@ -222,19 +227,23 @@ export class OverlayRenderer {
     const text: ExpressionSpecification = ['coalesce', ['get', 'name_zh'], ['get', 'name'], ['get', 'name_en'], '']
     const color = '#8d5333'
     OHM_PARTS.forEach(([sourceLayer, type], index) => {
+      const admin = sourceLayer === 'boundaries'
+      const partMaxZoom = admin ? 24 : maxzoom
+      const partFilter = admin ? ['all', filter, ['==', ['geometry-type'], 'Polygon']] as typeof filter : filter
       const id = ohmLayerId(spec.id, index)
       const label = ohmLayerId(spec.id, index, true)
-      const shared = { source, 'source-layer': sourceLayer, filter, maxzoom }
+      const shared = { source: admin ? adminSource : source, 'source-layer': sourceLayer, filter: partFilter, maxzoom: partMaxZoom }
       if (map.getLayer(id)) {
-        map.setFilter(id, filter)
-        map.setLayerZoomRange(id, 0, maxzoom)
-        map.setPaintProperty(id, `${type}-opacity`, type === 'fill' ? opacity * 0.28 : opacity)
+        map.setFilter(id, partFilter)
+        map.setLayerZoomRange(id, 0, partMaxZoom)
+        map.setPaintProperty(id, `${type}-opacity`, sourceLayer === 'land_ohm_centroids' ? 0 : type === 'fill' ? opacity * 0.28 : opacity)
       } else if (type === 'line') {
         map.addLayer({ ...shared, id, type, paint: { 'line-color': color, 'line-opacity': opacity, 'line-width': 1.7 } }, before)
       } else if (type === 'fill') {
         map.addLayer({ ...shared, id, type, paint: { 'fill-color': color, 'fill-outline-color': color, 'fill-opacity': opacity * 0.28 } }, before)
       } else {
-        map.addLayer({ ...shared, id, type, paint: { 'circle-color': color, 'circle-radius': 3.5, 'circle-opacity': opacity,
+        map.addLayer({ ...shared, id, type, paint: { 'circle-color': color, 'circle-radius': 3.5, 'circle-opacity': sourceLayer === 'land_ohm_centroids' ? 0 : opacity,
+          'circle-stroke-opacity': sourceLayer === 'land_ohm_centroids' ? 0 : opacity,
           'circle-stroke-color': '#fff', 'circle-stroke-width': 1 } }, before)
       }
       if (type !== 'circle') return
@@ -252,15 +261,24 @@ export class OverlayRenderer {
     })
   }
 
+  private partVisible(id: string, layer: string): boolean {
+    const name = layer.slice(layer.lastIndexOf('-') + 1)
+    const part = /^ohm(\d+)(?:label)?$/.exec(name)
+    const type = part ? OHM_PARTS[Number(part[1])][1] : name
+    const geometry = (type === 'circle' || type === 'label' || type === 'heat' ? 'point' : type) as OverlayGeometryPart
+    return this.displays.get(id)?.parts?.[geometry] !== false
+  }
+
   setVisible(id: string, visible: boolean): void {
     const map = this.map()
     if (!map) return
     for (const layer of partIds(map, id)) {
-      if (map.getLayer(layer)) map.setLayoutProperty(layer, 'visibility', visible ? 'visible' : 'none')
+      if (map.getLayer(layer)) map.setLayoutProperty(layer, 'visibility', visible && this.partVisible(id, layer) ? 'visible' : 'none')
     }
   }
 
   remove(id: string): void {
+    this.displays.delete(id)
     this.styled.delete(id)
     this.ohmStyled.delete(id)
     this.colors.delete(id)
@@ -269,6 +287,7 @@ export class OverlayRenderer {
     for (const layer of partIds(map, id)) if (map.getLayer(layer)) map.removeLayer(layer)
     if (map.getSource(overlaySourceId(id))) map.removeSource(overlaySourceId(id))
     if (map.getSource(ohmSourceId(id))) map.removeSource(ohmSourceId(id))
+    if (map.getSource(ohmAdminSourceId(id))) map.removeSource(ohmAdminSourceId(id))
   }
 
   /** Bottom-to-top order of overlay ids. */
@@ -286,9 +305,9 @@ export class OverlayRenderer {
     const map = this.map()
     const source = ohmSourceId(id)
     if (!map?.getSource(source)) return []
-    return OHM_PARTS.flatMap(([sourceLayer]) => map.querySourceFeatures(source, {
+    return OHM_PARTS.flatMap(([sourceLayer]) => sourceLayer === 'land_ohm_centroids' ? [] : map.querySourceFeatures(sourceLayer === 'boundaries' ? ohmAdminSourceId(id) : source, {
       sourceLayer, filter: ['any', ['has', 'name'], ['has', 'name_zh'], ['has', 'name_en']],
-    }).flatMap((feature) => ohmTileRecord(feature, sourceLayer) ?? []))
+    }).flatMap((feature) => sourceLayer !== 'boundaries' || /Polygon$/.test(feature.geometry.type) ? ohmTileRecord(feature, sourceLayer) ?? [] : []))
   }
 
   /**
@@ -304,7 +323,7 @@ export class OverlayRenderer {
     for (const layer of map.getStyle().layers) {
       const overlay = overlayIdOfLayer(layer.id)
       if (overlay) {
-        map.setLayoutProperty(layer.id, 'visibility', options.showAll && visibleIds.has(overlay) ? 'visible' : 'none')
+        map.setLayoutProperty(layer.id, 'visibility', options.showAll && visibleIds.has(overlay) && this.partVisible(overlay, layer.id) ? 'visible' : 'none')
         continue
       }
       const base = !layer.id.startsWith('tm-') || layer.id.startsWith('tm-poi')
@@ -338,7 +357,7 @@ export class OverlayRenderer {
     return map.queryRenderedFeatures(point, { layers }).flatMap((feature) => {
       const layerId = overlayIdOfLayer(feature.layer.id)
       if (!layerId) return []
-      const record = feature.sourceLayer && feature.source === ohmSourceId(layerId)
+      const record = feature.sourceLayer && (feature.source === ohmSourceId(layerId) || feature.source === ohmAdminSourceId(layerId))
         ? ohmTileRecord(feature, feature.sourceLayer) : undefined
       const key = record?.key ?? feature.properties?._k
       if (typeof key !== 'string') return []

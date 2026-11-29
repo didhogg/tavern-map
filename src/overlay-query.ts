@@ -146,6 +146,37 @@ export function geometryIntersectsBox(geometry: Geometry | null, box: { west: nu
       line.some((point, index) => inside(point) || index > 0 && crosses(line[index - 1], point)))
 }
 
+/** Distance from a route to the visible part of a line or polygon, in metres. */
+export function shapeDistanceToPath(geometry: Geometry, path: Position[], limit: number): number {
+  const rings = [...lines(geometry), ...polygons(geometry).flat()]
+  if (!rings.length) return Infinity
+  let best = Infinity
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1]
+    const b = path[i]
+    const latitude = Math.max(Math.abs(a[1]), Math.abs(b[1]))
+    const marginY = limit / 110540
+    const marginX = limit / Math.max(1, Math.cos(latitude * Math.PI / 180) * 111320)
+    if (!geometryIntersectsBox(geometry, {
+      west: Math.min(a[0], b[0]) - marginX, east: Math.max(a[0], b[0]) + marginX,
+      south: Math.min(a[1], b[1]) - marginY, north: Math.max(a[1], b[1]) + marginY,
+    })) continue
+    const start = { lng: a[0], lat: a[1] }
+    const end = { lng: b[0], lat: b[1] }
+    if (containsPoint(geometry, start) || containsPoint(geometry, end)) return 0
+    for (const ring of rings) for (let j = 1; j < ring.length; j++) {
+      const c = ring[j - 1], d = ring[j]
+      const cross = (p: Position, q: Position, r: Position) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+      const overlapsAxis = (axis: number) => Math.max(a[axis], b[axis]) >= Math.min(c[axis], d[axis])
+        && Math.max(c[axis], d[axis]) >= Math.min(a[axis], b[axis])
+      if (overlapsAxis(0) && overlapsAxis(1) && cross(a, b, c) * cross(a, b, d) <= 0 && cross(c, d, a) * cross(c, d, b) <= 0) return 0
+      best = Math.min(best, segmentDistance(start, c, d), segmentDistance(end, c, d),
+        segmentDistance({ lng: c[0], lat: c[1] }, a, b), segmentDistance({ lng: d[0], lat: d[1] }, a, b))
+    }
+  }
+  return best
+}
+
 /** Category counts, largest first; at most `max` named entries plus the rest summed. */
 export function topCategories(counts: Array<[string, number]>, max: number): { top: Array<[string, number]>; other: number } {
   const sorted = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))

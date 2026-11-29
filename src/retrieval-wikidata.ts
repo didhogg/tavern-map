@@ -120,6 +120,7 @@ export function wikipediaPageOf(value: unknown): { lang: string; title: string }
     try { return { lang: url[1].toLowerCase(), title: decodeURIComponent(url[2]).replaceAll('_', ' ') } }
     catch { return undefined }
   }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) return undefined
   const tag = /^([a-z][a-z0-9-]{1,11}):(.+)$/i.exec(text)
   return tag ? { lang: tag[1].toLowerCase(), title: tag[2].trim() } : undefined
 }

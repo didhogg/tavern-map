@@ -8,10 +8,10 @@ import { SCENE_HEADER, worldCoords } from './context'
 import { formatDistance } from './geo'
 import { isEmptyValue } from './overlay-detect'
 import { fieldLabel, fillTemplate, recordTitle, shownFields } from './overlay-fields'
-import { layerHasTime } from './overlay-time'
-import { countBy, linesWithin, pointsWithin, shapesContaining, topCategories, type LatLng } from './overlay-query'
+import { layerHasTime, timeText } from './overlay-time'
+import { countBy, linesWithin, pointsWithin, shapesContaining, shapeDistanceToPath, topCategories, type LatLng } from './overlay-query'
 import type { NearbyResult } from './overlay-sources'
-import type { OverlayRecord, OverlaySpec } from './overlay-types'
+import type { OverlayRecord, OverlaySpec, OverlayTimeSpan } from './overlay-types'
 import type { RoutePoi } from './types'
 import { assignRoutePoisToSteps } from './poi'
 
@@ -21,6 +21,7 @@ export type OverlayLayerContext = {
   spec: OverlaySpec
   /** Records loaded and inside the current time window. */
   records: OverlayRecord[]
+  around?: OverlayRecord[]
   online: boolean
   /** Service-side counts around me (online layers). */
   nearby?: NearbyResult | 'loading' | 'unavailable'
@@ -42,7 +43,7 @@ function hasPoints(records: OverlayRecord[]): boolean {
 export function recordLine(spec: OverlaySpec, record: OverlayRecord, tail: string): string {
   const templated = spec.templates?.ai ? fillTemplate(spec.templates.ai, record.props) : ''
   if (templated) return [templated, tail].filter(Boolean).map(clean).join(' · ')
-  const extra = shownFields(spec, record.props, 'list').map(([label, value]) => `${label} ${value}`)
+  const extra = shownFields(spec, record.props, 'list').filter(([, value]) => !/^https?:\/\//i.test(value)).map(([label, value]) => `${label} ${value}`)
   return [recordTitle(spec, record), ...extra, tail].filter(Boolean).map(clean).join(' · ')
 }
 
@@ -53,10 +54,11 @@ function categoryLine(spec: OverlaySpec, counts: Array<[string, number]>, indent
 }
 
 /** Sections that go right after the real map's nearby places. */
-export function overlayNearbyLines(layers: OverlayLayerContext[], center: LatLng | null, radiusM: number, limits: OverlayLimits, timeLabel?: string): string[] {
+export function overlayNearbyLines(layers: OverlayLayerContext[], center: LatLng | null, radiusM: number, limits: OverlayLimits, timeLabel?: string, window?: OverlayTimeSpan): string[] {
   const lines: string[] = []
   for (const layer of layers) {
-    const { spec, records } = layer
+    const { spec } = layer
+    const records = layer.around ?? layer.records
     const head = header(spec, timeLabel)
     if (!center) { lines.push(`${head} ${records.length} records shown (no position set)`); continue }
     const max = spec.display.nearbyMax ?? limits.nearbyMax
@@ -86,7 +88,14 @@ export function overlayNearbyLines(layers: OverlayLayerContext[], center: LatLng
     }
     const inside = shapesContaining(records, center)
     const nearLines = linesWithin(records, center, radiusM)
-    if (inside.length) lines.push(`${wrote ? '  ' : `${head} `}inside: ${inside.map((record) => clean(recordTitle(spec, record))).join(', ')}`)
+    if (inside.length) {
+      const names = inside.map((record) => {
+        const name = clean(recordTitle(spec, record))
+        if (!window || !record.time || record.time.start <= window.start && record.time.end >= window.end) return name
+        return `${name} (${timeText({ start: Math.max(window.start, record.time.start), end: Math.min(window.end, record.time.end) })})`
+      })
+      lines.push(`${wrote ? '  ' : `${head} `}inside: ${[...new Set(names)].join(', ')}`)
+    }
     if (nearLines.length) {
       lines.push(`${wrote || inside.length ? '  ' : `${head} `}lines within ${radius}: ${nearLines.slice(0, max).map(({ record, distance }) =>
         `${clean(recordTitle(spec, record))} ${formatDistance(distance)}`).join('; ')}`)
@@ -106,18 +115,28 @@ export function overlayLegLines(layers: OverlayLayerContext[], path: Array<[numb
       if (geometry?.type !== 'Point') return []
       return [{ id: record.key, name: recordTitle(spec, record), lng: geometry.coordinates[0], lat: geometry.coordinates[1] }]
     })
-    if (!points.length) continue
     const byDistance: RoutePoi[][] = [[]]
     assignRoutePoisToSteps([{ coordinates: path }], points, corridorM, byDistance)
     const along = byDistance[0] ?? []
-    if (!along.length) continue
+    const max = spec.display.routeMax ?? limits.routeMax
     const byKey = new Map(records.map((record) => [record.key, record]))
-    lines.push(`   ${header(spec)} along this leg: ${along.length} records`)
-    const byCategory = categoryLine(spec, countBy(along.map((item) => byKey.get(item.id)!), spec.fields.category), '     ')
-    if (byCategory) lines.push(byCategory)
-    for (const item of along.slice(0, spec.display.routeMax ?? limits.routeMax)) {
-      const record = byKey.get(item.id)!
-      lines.push(`   - ${recordLine(spec, record, item.distanceM == null ? '' : `${formatDistance(item.distanceM)} from route`)}`)
+    if (along.length) {
+      lines.push(`   ${header(spec)} along this leg: ${along.length} records`)
+      const byCategory = categoryLine(spec, countBy(along.map((item) => byKey.get(item.id)!), spec.fields.category), '     ')
+      if (byCategory) lines.push(byCategory)
+      for (const item of along.slice(0, max)) {
+        lines.push(`   - ${recordLine(spec, byKey.get(item.id)!, item.distanceM == null ? '' : `${formatDistance(item.distanceM)} from route`)}`)
+      }
+    }
+    const shapes = new Map<string, { record: OverlayRecord; distance: number }>()
+    for (const record of records) {
+      if (!record.geometry || !/Polygon|LineString/.test(record.geometry.type)) continue
+      const distance = shapeDistanceToPath(record.geometry, path, corridorM)
+      if (distance <= corridorM && distance < (shapes.get(record.key)?.distance ?? Infinity)) shapes.set(record.key, { record, distance })
+    }
+    for (const [type, label] of [['Polygon', 'areas'], ['LineString', 'lines']]) {
+      const group = [...shapes.values()].filter(({ record }) => record.geometry?.type.includes(type)).sort((a, b) => a.distance - b.distance)
+      if (group.length) lines.push(`   ${header(spec)} ${label} along this leg: ${group.slice(0, max).map(({ record }) => clean(recordTitle(spec, record))).join(', ')}`)
     }
   }
   return lines
@@ -130,7 +149,7 @@ export function overlayPickLines(picks: OverlayPickContext[]): string[] {
   if (!picks.length) return []
   const lines = ['Selected overlay records:']
   for (const pick of picks) {
-    const fields = shownFields(pick.layer, pick.props, 'ai').map(([label, value]) => `${clean(label)}=${clean(value)}`)
+    const fields = shownFields(pick.layer, pick.props, 'ai').filter(([, value]) => !/^https?:\/\//i.test(value)).map(([label, value]) => `${clean(label)}=${clean(value)}`)
     lines.push(`- ${clean(pick.layer.name)} · ${clean(pick.label)}: ${fields.join('; ')}`)
     if (pick.note?.trim()) lines.push(`  Note: ${pick.note.trim()}`)
   }

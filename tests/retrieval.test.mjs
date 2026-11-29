@@ -320,5 +320,9 @@ test('an individual fact retains its link without putting source metadata into A
   assert.equal(run.lookupRowLink(content).url, 'https://www.wikidata.org/wiki/Q61')
   assert.equal(run.lookupRowLink(content).source, 'https://example.org/source')
   assert.equal(run.lookupRowLink({ value: 'javascript:alert(1)' }), undefined)
+  assert.equal(run.lookupRowLink({ value: '1420', sourceUrl: 'https://example.org/attribution' }), undefined)
+  assert.deepEqual(run.lookupRowLink({ valueLabel: 'Event', url: 'https://example.org/event' }), {
+    url: 'https://example.org/event', wiki: undefined, source: undefined,
+  })
   assert.equal(run.cleanLookupText('奉天殿火毁\n来源：史料 https://example.org/source'), '奉天殿火毁')
 })
