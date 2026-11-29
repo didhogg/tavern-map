@@ -1,6 +1,5 @@
 /**
- * "这里有": everything shown under a click, as one list of LookupTargets (QGIS identify).
- * Each kind of map content has a reader here; the lookup tab never asks where a target came from.
+ * Map features and detail records share the same lookup target.
  */
 import type { MapGeoJSONFeature } from 'maplibre-gl'
 import { displayValue, recordTitle } from './overlay-fields'

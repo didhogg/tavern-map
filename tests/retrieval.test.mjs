@@ -252,3 +252,46 @@ test('a 429 pauses all queries until the time the server asks for', async () => 
   await assert.rejects(wd.wikidata.query('SELECT * WHERE { ?a ?b ?c } LIMIT 2 # 429 test'), wd.RateLimitError)
   assert.equal(calls.length, 0, 'no request is sent while paused')
 })
+
+test('range presets filter dates and group each item by all of its matching types', async () => {
+  const { areaEntryTime, areaTags, matchAreaEntry, resultTags } = await import('../src/retrieval-area.ts')
+  const history = builtin('builtin-history')
+  const hall = { id: 'Q1', label: '大殿', lat: 0, lng: 0, dist: 60, claims: { P31: ['Q2', 'Q3', 'Q2'], P571: ['1420'], P576: ['1900'] } }
+  const event = { ...hall, claims: { P585: ['2013-01-20'] } }
+  assert.deepEqual(areaTags(hall), ['Q2', 'Q3'])
+  assert.deepEqual(areaTags(hall, history.listTags), ['1400年代'])
+  assert.deepEqual(areaEntryTime(hall), { start: 1420, end: 1901 })
+  assert.ok(matchAreaEntry(hall, history, { start: 1450, end: 1451 }))
+  assert.ok(!matchAreaEntry(hall, history, { start: 1901, end: 1902 }))
+  assert.ok(!matchAreaEntry(event, history, { start: 1500, end: 1501 }))
+  assert.ok(matchAreaEntry(event, history, { start: 2013, end: 2014 }))
+  assert.ok(!matchAreaEntry({ ...hall, claims: { P31: ['Q2'] } }, history, null))
+  assert.deepEqual(resultTags({ kind: '文物等级' }, history), ['文物等级'])
+  assert.deepEqual(resultTags({ prop: 'P625' }, builtin('builtin-general')), ['位置'])
+})
+
+test('lookup can use one visible layer’s whole interval; fixed presets keep their own time', () => {
+  const history = builtin('builtin-history')
+  const timeLayers = [{ id: 'tang', name: '唐长安城', span: { start: 618, end: 908 } }]
+  const time = { mode: 'layer', id: 'tang' }
+  assert.deepEqual(run.lookupTime(history, { time, timeLayers }), timeLayers[0].span)
+  assert.equal(run.lookupTime(history, { time, timeLayers: [] }), null)
+  const fixed = { ...history, time: { follow: 'fixed', fixed: { start: 1500, end: 1501 } } }
+  assert.deepEqual(run.lookupTime(fixed, { time, timeLayers }), fixed.time.fixed)
+  assert.deepEqual(run.lookupTime(fixed, { time: { mode: 'none' } }), fixed.time.fixed)
+})
+
+test('area lookup uses GeoData and the entity API without the SPARQL queue', async () => {
+  const data = fixture('entity-Q1151087.json')
+  const where = { kind: 'circle', lat: 34.2611, lng: 108.9423, radiusM: 300 }
+  const calls = serve([
+    [(url) => url.includes('list=geosearch'), { query: { geosearch: [{ title: 'Q1151087', lat: 34.261, lon: 108.942, dist: 33 }] } }],
+    [(url) => url.includes('action=wbgetentities'), data],
+  ])
+  const result = await wd.wikidata.area(where, ['zh'], true)
+  assert.equal(result.entries[0].label, '西安钟楼')
+  assert.equal(result.entries[0].dist, 33)
+  assert.ok(result.entries[0].claims.P31.length)
+  assert.ok(calls.every((call) => !call.url.includes('query.wikidata.org')))
+  assert.equal(new URL(calls[0].url).searchParams.get('gsradius'), '300')
+})

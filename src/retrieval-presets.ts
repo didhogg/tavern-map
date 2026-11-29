@@ -12,7 +12,10 @@ import {
   PRESET_FILE_KEY,
   PRESET_FILE_VERSION,
   type LookupAppliesTo,
+  type LookupAreaRule,
   type LookupBlock,
+  type LookupListTags,
+  type LookupResultTags,
   type LookupPreset,
   type LookupPresetKind,
   type LookupTimeRule,
@@ -52,6 +55,74 @@ export const APPLIES_TO: Array<{ id: LookupAppliesTo; label: string }> = [
   { id: 'any', label: '任何东西（有名字就行）' },
   { id: 'area', label: '一块区域（不需要点中东西）' },
 ]
+
+/** Which entries an area search keeps (editor radio + area rules). */
+export const AREA_FILTERS: Array<{ id: LookupAreaRule['keep']; label: string }> = [
+  { id: 'all', label: '圈里全部' },
+  { id: 'any', label: '有这些资料之一的' },
+  { id: 'value', label: '某项资料有值的（可限定取值）' },
+]
+
+/** How the area list is tagged. */
+export const LIST_GROUPINGS: Array<{ id: LookupListTags['by']; label: string }> = [
+  { id: 'value', label: '某项资料的值' },
+  { id: 'century', label: '某个时间按年代' },
+  { id: 'distance', label: '距离远近' },
+]
+
+/** How one entry's result is tagged. */
+export const RESULT_GROUPINGS: Array<{ id: LookupResultTags['by']; label: string }> = [
+  { id: 'none', label: '不分标签' },
+  { id: 'sections', label: '预设里的属性分组' },
+  { id: 'column', label: '查询结果的某一列' },
+]
+
+const PROPERTY = /^P[1-9]\d*$/
+const ITEM = /^Q[1-9]\d*$/
+
+const propertyList = (value: unknown): string[] =>
+  Array.isArray(value) ? [...new Set(value.filter((id): id is string => typeof id === 'string' && PROPERTY.test(id)))] : []
+
+export function areaRule(value: unknown): LookupAreaRule | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const raw = value as Record<string, unknown>
+  if (raw.keep === 'all') return { keep: 'all' }
+  if (raw.keep === 'any') { const properties = propertyList(raw.properties); return properties.length ? { keep: 'any', properties } : undefined }
+  if (raw.keep === 'value' && typeof raw.property === 'string' && PROPERTY.test(raw.property)) {
+    const values = Array.isArray(raw.values) ? raw.values.filter((id): id is string => typeof id === 'string' && ITEM.test(id)) : []
+    return { keep: 'value', property: raw.property, ...(values.length ? { values } : {}) }
+  }
+  return undefined
+}
+
+export function listTags(value: unknown): LookupListTags | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const raw = value as Record<string, unknown>
+  if (raw.by === 'distance') return { by: 'distance' }
+  if ((raw.by === 'value' || raw.by === 'century') && typeof raw.property === 'string' && PROPERTY.test(raw.property)) return { by: raw.by, property: raw.property }
+  return undefined
+}
+
+export function resultTags(value: unknown): LookupResultTags | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const raw = value as Record<string, unknown>
+  if (raw.by === 'none') return { by: 'none' }
+  if (raw.by === 'column' && typeof raw.column === 'string' && /^\w+$/.test(raw.column)) return { by: 'column', column: raw.column }
+  if (raw.by === 'sections' && Array.isArray(raw.sections)) {
+    const sections = raw.sections.flatMap((section) => {
+      if (!section || typeof section !== 'object') return []
+      const { label, properties } = section as Record<string, unknown>
+      return typeof label === 'string' && label.trim() ? [{ label: label.trim(), properties: propertyList(properties) }] : []
+    })
+    return sections.length ? { by: 'sections', sections } : undefined
+  }
+  return undefined
+}
+
+/** The rules a preset uses, with the defaults of files that do not name them. */
+export const presetArea = (preset: LookupPreset): LookupAreaRule => preset.area ?? { keep: 'all' }
+export const presetListTags = (preset: LookupPreset): LookupListTags => preset.listTags ?? { by: 'value', property: 'P31' }
+export const presetResultTags = (preset: LookupPreset): LookupResultTags => preset.resultTags ?? { by: 'none' }
 
 const isOneOf = <T extends string>(list: Array<{ id: T }>, value: unknown): value is T =>
   typeof value === 'string' && list.some((item) => item.id === value)
@@ -95,6 +166,12 @@ export function parsePreset(value: unknown): LookupPreset {
     ai: typeof raw.ai === 'string' ? raw.ai : '',
   }
   if (raw.builtin === true) preset.builtin = true
+  const area = areaRule(raw.area)
+  if (area) preset.area = area
+  const list = listTags(raw.listTags)
+  if (list) preset.listTags = list
+  const result = resultTags(raw.resultTags)
+  if (result) preset.resultTags = result
   if (typeof raw.template === 'string') preset.template = raw.template
   if (kind === 'sparql') {
     if (typeof raw.query !== 'string' || !/\bSELECT\b/i.test(raw.query)) throw new Error(`预设“${name}”没有查询语句`)
@@ -132,7 +209,7 @@ export function mergePresets(stored: LookupPreset[]): LookupPreset[] {
   const byId = new Map(stored.map((preset) => [preset.id, preset]))
   const builtins = BUILTIN_PRESETS.map((preset) => {
     const edited = byId.get(preset.id)
-    return edited ? { ...edited, builtin: true } : preset
+    return edited ? { ...preset, ...edited, builtin: true } : preset
   })
   const own = stored.filter((preset) => !builtinPreset(preset.id)).map(({ builtin: _builtin, ...preset }) => preset)
   return [...builtins, ...own]

@@ -8,6 +8,12 @@ import { esc, openDialog, parseRangeInputs, rangeInputs } from './overlay-dialog
 import type { OverlayTimeSpan } from './overlay-types'
 import {
   APPLIES_TO,
+  AREA_FILTERS,
+  LIST_GROUPINGS,
+  RESULT_GROUPINGS,
+  areaRule,
+  listTags,
+  resultTags,
   LOOKUP_BLOCKS,
   PRESET_KINDS,
   VARIABLE_SOURCES,
@@ -192,6 +198,26 @@ export function presetEditor(host: HTMLElement, preset: LookupPreset, options: E
             `<label class="tm-ov-pill"><input type="checkbox" data-pe-block="${block.id}"${draft.blocks.includes(block.id) ? ' checked' : ''}> ${esc(block.label)}</label>`).join('')}</div>
           <label class="tm-ov-wide">给 AI 的一行<input data-pe="ai" value="${esc(draft.ai)}" placeholder="{valueLabel}（{when}）"></label>
           <p class="tm-ov-muted">{列名} 换成结果里那一列；{when} 是起止时间。</p>` : ''}
+        <fieldset class="tm-lookup-rules">
+          <legend>范围检索</legend>
+          <label>找哪些 <select data-pe="area">${AREA_FILTERS.map(({id, label}) =>
+            `<option value="${id}"${(draft.area?.keep ?? 'all') === id ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+          ${draft.area?.keep === 'any' ? `<label>至少有一个属性<input data-pe="area-properties" value="${esc(draft.area.properties.join(' '))}" placeholder="P571 P576 P793"></label>` : ''}
+          ${draft.area?.keep === 'value' ? `<label>属性<input data-pe="area-property" value="${esc(draft.area.property)}" placeholder="P1435"></label>
+            <label>限定取值（可空）<input data-pe="area-values" value="${esc(draft.area.values?.join(' ') ?? '')}" placeholder="Q123 Q456"></label>` : ''}
+          <label>列表标签 <select data-pe="list-tags">${LIST_GROUPINGS.map(({id, label}) =>
+            `<option value="${id}"${(draft.listTags?.by ?? 'value') === id ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+          ${draft.listTags?.by !== 'distance' ? `<label>分组属性<input data-pe="list-property" value="${esc(draft.listTags?.property ?? 'P31')}" placeholder="P31"></label>` : ''}
+        </fieldset>
+        <fieldset class="tm-lookup-rules">
+          <legend>单条检索结果</legend>
+          <label>结果标签 <select data-pe="result-tags">${RESULT_GROUPINGS.map(({id, label}) =>
+            `<option value="${id}"${(draft.resultTags?.by ?? 'none') === id ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+          ${draft.resultTags?.by === 'column' ? `<label>查询结果列<input data-pe="result-column" value="${esc(draft.resultTags.column)}" placeholder="kind"></label>` : ''}
+          ${draft.resultTags?.by === 'sections' ? `<label>每行一组（标签 | 属性编号）
+            <textarea rows="5" data-pe="result-sections" placeholder="历史 | P571 P576">${esc(draft.resultTags.sections.map((section) =>
+              `${section.label} | ${section.properties.join(' ')}`).join('\n'))}</textarea></label>` : ''}
+        </fieldset>
         ${message ? `<p class="${warn ? 'tm-ov-warn' : 'tm-ov-muted'}">${esc(message)}</p>` : ''}
         <footer class="tm-ov-actions"><button type="button" data-pe-try>试跑</button><button type="button" data-pe-cancel>取消</button><button type="button" class="tm-primary" data-pe-ok>保存</button></footer>`
     }
@@ -232,10 +258,23 @@ export function presetEditor(host: HTMLElement, preset: LookupPreset, options: E
         if (next.time.follow === 'timeline' && dialog.body.querySelector('[data-pe-span="fallback"]')) next.time = { follow: 'timeline', fallback: span('fallback') }
         if (next.time.follow === 'fixed' && dialog.body.querySelector('[data-pe-span="fixed"]')) next.time = { follow: 'fixed', fixed: span('fixed') }
       }
+      const split = (text: string | undefined) => (text ?? '').split(/[\s,，]+/).filter(Boolean)
+      // Keep unfinished text while changing groups so it can be completed before saving.
+      if (next.area?.keep === 'any') next.area = { keep: 'any', properties: split(value('[data-pe="area-properties"]')) }
+      if (next.area?.keep === 'value') next.area = { keep: 'value', property: value('[data-pe="area-property"]')?.trim() ?? '', values: split(value('[data-pe="area-values"]')) }
+      if (next.listTags?.by !== 'distance') next.listTags = { by: next.listTags?.by ?? 'value', property: value('[data-pe="list-property"]')?.trim() ?? 'P31' }
+      if (next.resultTags?.by === 'column') next.resultTags = { by: 'column', column: value('[data-pe="result-column"]')?.trim() ?? '' }
+      if (next.resultTags?.by === 'sections') next.resultTags = { by: 'sections', sections: (value('[data-pe="result-sections"]') ?? '').split('\n').flatMap((line) => {
+        const [label, properties] = line.split('|')
+        return label.trim() ? [{ label: label.trim(), properties: split(properties) }] : []
+      }) }
       return next
     }
 
     const check = (next: LookupPreset): string | undefined => {
+      if (next.area && !areaRule(next.area)) return '范围检索至少要填写一个有效的属性编号，例如 P31'
+      if (next.listTags && !listTags(next.listTags)) return '标签的分组属性需要有效的属性编号，例如 P31'
+      if (next.resultTags && !resultTags(next.resultTags)) return '请填写结果标签的列名或属性分组'
       if (next.kind === 'sparql' && !/\bSELECT\b/i.test(next.query ?? '')) return '查询语句里没有 SELECT'
       if (next.kind === 'entity' && !next.properties?.length) return '至少写一个属性编号，例如 P31'
       if (next.kind === 'links' && !next.links?.length) return '至少写一行“名字 | 网址”'
@@ -248,6 +287,19 @@ export function presetEditor(host: HTMLElement, preset: LookupPreset, options: E
         if (target.matches('[data-pe="kind"]')) {
           draft = { ...read(), kind: target.value as LookupPreset['kind'] }
           if (draft.kind === 'sparql' && !draft.query) draft = { ...blankPreset(), ...draft, query: blankPreset().query, vars: blankPreset().vars }
+          render()
+        } else if (target.matches('[data-pe="area"], [data-pe="list-tags"], [data-pe="result-tags"]')) {
+          draft = read()
+          if (target.matches('[data-pe="area"]')) {
+            draft.area = target.value === 'any' ? { keep: 'any', properties: [] } :
+              target.value === 'value' ? { keep: 'value', property: '' } : { keep: 'all' }
+          } else if (target.matches('[data-pe="list-tags"]')) {
+            draft.listTags = target.value === 'distance' ? { by: 'distance' } :
+              { by: target.value === 'century' ? 'century' : 'value', property: draft.listTags?.by !== 'distance' ? draft.listTags?.property ?? '' : '' }
+          } else {
+            draft.resultTags = target.value === 'column' ? { by: 'column', column: '' } :
+              target.value === 'sections' ? { by: 'sections', sections: [] } : { by: 'none' }
+          }
           render()
         } else if (target.name === 'pe-follow') {
           draft = read()
@@ -272,7 +324,10 @@ export function presetEditor(host: HTMLElement, preset: LookupPreset, options: E
         draft = read()
         const problem = check(draft)
         if (problem) throw new Error(problem)
-        if (target.closest('[data-pe-ok]')) { finish(draft); return }
+        if (target.closest('[data-pe-ok]')) {
+          finish({ ...draft, area: areaRule(draft.area), listTags: listTags(draft.listTags), resultTags: resultTags(draft.resultTags) })
+          return
+        }
         message = '试跑中…'
         warn = false
         render()

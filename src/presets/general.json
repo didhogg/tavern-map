@@ -11,6 +11,7 @@
     "P17",
     "P131",
     "P276",
+    "P625",
     "P361",
     "P571",
     "P576",
@@ -48,7 +49,8 @@
     "P1366",
     "P155",
     "P156",
-    "P856"
+    "P856",
+    "P18"
   ],
   "time": {
     "follow": "fixed",
@@ -58,5 +60,95 @@
     "summary",
     "facts"
   ],
-  "ai": "{propLabel}：{valueLabel}（{when}）"
+  "ai": "{propLabel}：{valueLabel}（{when}）",
+  "area": {
+    "keep": "all"
+  },
+  "listTags": {
+    "by": "value",
+    "property": "P31"
+  },
+  "resultTags": {
+    "by": "sections",
+    "sections": [
+      {
+        "label": "基本",
+        "properties": [
+          "P31",
+          "P361",
+          "P138",
+          "P856",
+          "P149",
+          "P186"
+        ]
+      },
+      {
+        "label": "位置",
+        "properties": [
+          "P625",
+          "P17",
+          "P131",
+          "P276",
+          "P36",
+          "P1376",
+          "P159"
+        ]
+      },
+      {
+        "label": "历史",
+        "properties": [
+          "P571",
+          "P1619",
+          "P576",
+          "P3999",
+          "P585",
+          "P580",
+          "P582",
+          "P793",
+          "P1365",
+          "P1366",
+          "P155",
+          "P156"
+        ]
+      },
+      {
+        "label": "文物",
+        "properties": [
+          "P1435"
+        ]
+      },
+      {
+        "label": "人物",
+        "properties": [
+          "P84",
+          "P88",
+          "P569",
+          "P570",
+          "P19",
+          "P20",
+          "P27",
+          "P106",
+          "P39",
+          "P710"
+        ]
+      },
+      {
+        "label": "组织",
+        "properties": [
+          "P112",
+          "P488",
+          "P749",
+          "P127"
+        ]
+      },
+      {
+        "label": "规模",
+        "properties": [
+          "P2048",
+          "P1082",
+          "P2046"
+        ]
+      }
+    ]
+  }
 }

@@ -9,12 +9,15 @@ import { applyLanguages, bindQuery, presetSentence, sparqlItem, sparqlPoint, spa
 import type { LookupDatabase } from './retrieval-wikidata'
 import type { LookupLink, LookupPick, LookupPreset, LookupResult, LookupRow, LookupTarget, LookupVarSource } from './retrieval-types'
 
-export type LookupTimeChoice = { mode: 'preset' } | { mode: 'none' } | { mode: 'custom'; span: OverlayTimeSpan }
+export type LookupTimeChoice = { mode: 'preset' } | { mode: 'none' } | { mode: 'custom'; span: OverlayTimeSpan } | { mode: 'layer'; id: string }
+
+export type LookupTimeLayer = { id: string; name: string; span: OverlayTimeSpan }
 
 export type LookupContext = {
   langs: string[]
   /** Window of the overlay time bar while a timed overlay is shown. */
   timeline?: OverlayTimeSpan
+  timeLayers?: LookupTimeLayer[]
   /** [west, south, east, north] of the map view. */
   view?: [number, number, number, number]
   position?: { lat: number; lng: number } | null
@@ -29,11 +32,12 @@ const OPEN_FROM = -10000
 const OPEN_TO = 10000
 
 /** The span a preset runs with (null = no limit), following the rules in its time setting. */
-export function lookupTime(preset: LookupPreset, context: Pick<LookupContext, 'timeline' | 'time'>): OverlayTimeSpan | null {
+export function lookupTime(preset: LookupPreset, context: Pick<LookupContext, 'timeline' | 'time' | 'timeLayers'>): OverlayTimeSpan | null {
   const choice = context.time ?? { mode: 'preset' }
+  if (preset.time.follow === 'fixed') return preset.time.fixed ?? null
   if (choice.mode === 'none') return null
   if (choice.mode === 'custom') return choice.span
-  if (preset.time.follow === 'fixed') return preset.time.fixed ?? null
+  if (choice.mode === 'layer') return context.timeLayers?.find((layer) => layer.id === choice.id)?.span ?? null
   return context.timeline ?? preset.time.fallback ?? null
 }
 

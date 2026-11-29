@@ -29,5 +29,15 @@
     "fixed": null
   },
   "blocks": [],
-  "ai": ""
+  "ai": "",
+  "area": {
+    "keep": "all"
+  },
+  "listTags": {
+    "by": "value",
+    "property": "P31"
+  },
+  "resultTags": {
+    "by": "none"
+  }
 }

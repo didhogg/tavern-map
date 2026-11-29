@@ -66,6 +66,38 @@ export type LookupAppliesTo = 'entity' | 'any' | 'area'
 
 export type LookupLink = { label: string; url: string }
 
+/**
+ * Searching an area (the 【检索】 tab): which entries in the circle / view the list keeps
+ * (registry AREA_FILTERS). all – every entry with coordinates; any – entries that have at
+ * least one of `properties`; value – entries whose `property` has a value (one of `values`
+ * when given).
+ */
+export type LookupAreaRule =
+  | { keep: 'all' }
+  | { keep: 'any'; properties: string[] }
+  | { keep: 'value'; property: string; values?: string[] }
+
+/**
+ * Filter tags of the area list (registry LIST_GROUPINGS): the values of a property
+ * ("是什么"), the century of a date property ("建立年代"), or the distance.
+ */
+export type LookupListTags =
+  | { by: 'value'; property: string }
+  | { by: 'century'; property: string }
+  | { by: 'distance' }
+
+/** A named group of properties, the tags of an entity preset's result. */
+export type LookupSection = { label: string; properties: string[] }
+
+/**
+ * Filter tags of one entry's result (registry RESULT_GROUPINGS): the preset's property
+ * sections, the values of a result column (a query's `kind`), or none.
+ */
+export type LookupResultTags =
+  | { by: 'none' }
+  | { by: 'sections'; sections: LookupSection[] }
+  | { by: 'column'; column: string }
+
 export type LookupPreset = {
   id: string
   name: string
@@ -86,7 +118,31 @@ export type LookupPreset = {
   blocks: LookupBlock[]
   /** One AI line per result row, `{column}` placeholders (same syntax as overlay AI lines). */
   ai: string
+  /** Area search: entries kept (missing = all). */
+  area?: LookupAreaRule
+  /** Area search: list tags (missing = by "是什么" P31). */
+  listTags?: LookupListTags
+  /** One entry: result tags (missing = none). */
+  resultTags?: LookupResultTags
 }
+
+/** An entry found in an area, with the claims the area rules and tags read. */
+export type LookupAreaEntry = {
+  id: string
+  label: string
+  description?: string
+  lat: number
+  lng: number
+  /** Metres from the area's centre. */
+  dist: number
+  /** Simplified main values per property: item ids, dates (astronomical) or text. */
+  claims: Record<string, string[]>
+}
+
+/** Where an area search looks: around a point, or inside the map view. */
+export type LookupArea =
+  | { kind: 'circle'; lat: number; lng: number; radiusM: number }
+  | { kind: 'view'; west: number; south: number; east: number; north: number }
 
 /** One result row with every column flattened to text: `value` = id, `valueLabel` = its name. */
 export type LookupRow = Record<string, string>

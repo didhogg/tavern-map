@@ -41,6 +41,7 @@ import {
   autoRange,
   cursorLabel,
   cursorSpan,
+  dateOfDecimal,
   daysInMonth,
   isoOfDecimal,
   layerHasTime,
@@ -70,8 +71,9 @@ import {
 import type { RealRouteDraft } from './types'
 import { legPath } from './real-itinerary'
 import { recordTarget } from './retrieval-identify'
-import { lookupLines } from './retrieval-run'
-import type { LookupTarget } from './retrieval-types'
+import { lookupLines, type LookupTimeLayer } from './retrieval-run'
+import { areaEntryTime } from './retrieval-area'
+import type { LookupAreaEntry, LookupTarget } from './retrieval-types'
 import type { LookupLayerDraft } from './retrieval-ui'
 
 export type OverlayHost = {
@@ -102,6 +104,7 @@ export type OverlayHost = {
   closeRouteShelf(): void
   /** The time-bar window changed (the lookup tab follows it). */
   timeChanged?(): void
+  lookupDetail?(target: () => LookupTarget): HTMLElement | undefined
 }
 
 /** Overlay parts of the AI block, placed by the real-map context builder. */
@@ -121,7 +124,7 @@ type TimeState = {
   layers: OverlaySpec[]
 }
 
-type Detail = { layerId: string; record: OverlayRecord; full?: Record<string, unknown>; loading?: boolean; error?: string }
+type Detail = { layerId: string; record: OverlayRecord; at?: LatLng; full?: Record<string, unknown>; loading?: boolean; error?: string }
 
 const EXPANDED_KEY = 'tavern-map:overlay-expanded'
 
@@ -287,23 +290,66 @@ export class OverlayController {
   clickMap(event: MapMouseEvent): boolean {
     const hit = this.renderer.hit(event.point)
     if (!hit) return false
-    void this.openRecord(hit.layerId, hit.key)
+    const point = event.lngLat.wrap()
+    void this.openRecord(hit.layerId, hit.key, { lat: point.lat, lng: point.lng })
     return true
-  }
-
-  /** Every overlay record under a click, as lookup targets (topmost first). */
-  targetsAt(event: MapMouseEvent): LookupTarget[] {
-    const click = event.lngLat.wrap()
-    return this.renderer.hits(event.point).flatMap(({ layerId, key }) => {
-      const spec = this.spec(layerId)
-      const record = spec ? this.allRecords(spec).find((item) => item.key === key) : undefined
-      return spec && record ? [recordTarget(spec, record, { lat: click.lat, lng: click.lng })] : []
-    })
   }
 
   /** The time-bar window while a timed overlay is shown. */
   timelineWindow(): OverlayTimeSpan | undefined {
-    return this.timeState()?.window
+    return this.prefs().showAll ? this.timeState()?.window : undefined
+  }
+
+  lookupTimeLayers(): LookupTimeLayer[] {
+    if (!this.prefs().showAll) return []
+    return (this.timeState()?.layers ?? []).flatMap((spec) =>
+      spec.timeRange ? [{ id: spec.id, name: spec.name, span: spec.timeRange }] : [])
+  }
+
+  async addLookupArea(name: string, entries: LookupAreaEntry[], labels: ReadonlyMap<string, string>): Promise<void> {
+    const fileName = 'wikidata-nearby.geojson'
+    const thisYear = new Date().getFullYear() + 1
+    const date = (value: number) => {
+      if (!Number.isFinite(value)) return '..'
+      const { year, month, day } = dateOfDecimal(value)
+      const signedYear = `${year < 0 ? '-' : ''}${String(Math.abs(year)).padStart(4, '0')}`
+      return `${signedYear}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    }
+    const features = entries.map((entry) => {
+      const time = areaEntryTime(entry)
+      const interval = time ? `${date(time.start + 1e-9)}/${date(time.end - 1e-9)}` : ''
+      return { type: 'Feature', geometry: { type: 'Point', coordinates: [entry.lng, entry.lat] }, properties: {
+        Wikidata: entry.id, 名称: entry.label, 类型: (entry.claims.P31 ?? []).map((id) => labels.get(id) ?? id).join('、'),
+        简介: entry.description ?? '', 距离米: Math.round(entry.dist), 时段: interval,
+      } }
+    })
+    const blob = new Blob([JSON.stringify({ type: 'FeatureCollection', features })], { type: 'application/geo+json' })
+    const table = await readOverlayFile(blob, fileName, { format: 'geojson' })
+    const fields = { name: '名称', id: 'Wikidata', wikidata: 'Wikidata', category: '类型', time: '时段' }
+    const time = { mode: 'range' as const, undated: 'show' as const }
+    const records = tableRecords(table, fields, time)
+    const now = Date.now()
+    const spans = entries.flatMap((entry) => {
+      const span = areaEntryTime(entry)
+      if (!span) return []
+      const start = Number.isFinite(span.start) ? span.start : span.end - 1
+      const end = Number.isFinite(span.end) ? span.end : Math.max(start + 1, thisYear)
+      return [{ start, end }]
+    })
+    const range = autoRange(spans)?.range
+    const spec: OverlaySpec = {
+      id: newOverlayId(), name, source: { kind: 'file', fileName, type: 'geojson', bytes: blob.size },
+      columns: table.columns, fields, titleColumns: [fields.name],
+      display: { ...DEFAULT_OVERLAY_DISPLAY, mode: 'point', labels: true },
+      ...(range ? { timeRange: range, time } : { time: { mode: 'none' } }),
+      visible: true, ai: this.prefs().defaultAI, order: this.nextOrder(), createdAt: now, updatedAt: now,
+    }
+    await saveOverlay(spec, blob)
+    this.specs.push(spec)
+    this.tables.set(spec.id, table)
+    this.fileRecords.set(spec.id, records)
+    this.afterAdd(spec)
+    this.host.toast(`已新建叠加层“${name}”（${entries.length} 条）`)
   }
 
   /** Keep a lookup result as an online layer (source "Wikidata 查询"). */
@@ -443,8 +489,8 @@ export class OverlayController {
       this.drawAll()
       this.refreshOnline()
       this.host.changed()
-      this.host.timeChanged?.()
     }
+    this.host.timeChanged?.()
     this.renderTime()
     this.renderPanel()
   }
@@ -1250,11 +1296,11 @@ export class OverlayController {
 
   // ── record card ────────────────────────────────────────────────────────────
 
-  private async openRecord(layerId: string, key: string): Promise<void> {
+  private async openRecord(layerId: string, key: string, at?: LatLng): Promise<void> {
     const spec = this.spec(layerId)
     const record = spec ? this.allRecords(spec).find((item) => item.key === key) : undefined
     if (!spec || !record) return
-    this.showDetail({ layerId, record })
+    this.showDetail({ layerId, record, at })
   }
 
   private showDetail(detail: Detail): void {
@@ -1317,6 +1363,9 @@ export class OverlayController {
           <textarea data-ov-note data-ov-note-key="${esc(noteKey)}" placeholder="写下这条记录的笔记…">${esc(globalNote(noteKey) ?? '')}</textarea></div>
         <label class="tm-ov-pick"><input type="checkbox" data-ov-pick${picked ? ' checked' : ''}${detail.loading ? ' disabled' : ''}> 给 AI（这一条勾了“给 AI”的列和笔记）</label>
       </div>`
+    const lookup = this.host.lookupDetail?.(() => recordTarget(spec, { ...detail.record, props: this.detailProps(detail) },
+      detail.at ?? this.host.position() ?? { lat: 0, lng: 0 }))
+    if (lookup) this.card.querySelector('.tm-place-body')?.append(lookup)
     this.host.openDetail(this.card)
   }
 

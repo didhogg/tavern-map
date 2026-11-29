@@ -19,5 +19,15 @@
     "list",
     "count"
   ],
-  "ai": "{placeLabel}（{when}）· {placeDescription}"
+  "ai": "{placeLabel}（{when}）· {placeDescription}",
+  "area": {
+    "keep": "all"
+  },
+  "listTags": {
+    "by": "value",
+    "property": "P31"
+  },
+  "resultTags": {
+    "by": "none"
+  }
 }

@@ -59,8 +59,9 @@ import type {
   WikiRef,
 } from './types'
 import { wikiArticleLink, wikiLangLinks, wikiNearby, wikiPage, wikiPageFull, wikiRelated } from './wiki'
-import { baseTarget, placeTarget, uniqueTargets } from './retrieval-identify'
+import { baseTarget, placeTarget } from './retrieval-identify'
 import { LookupPanel } from './retrieval-ui'
+import type { LookupAreaEntry } from './retrieval-types'
 
 const PANEL_ID = 'tm-panel'
 const WIKI_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -223,7 +224,7 @@ const PANEL_HTML = `
     <button type="button" role="tab" data-tab="nearby">附近</button>
     <button type="button" role="tab" data-tab="saved">收藏 <span id="tm-saved-count" class="tm-badge">0</span></button>
     <button type="button" role="tab" data-tab="wiki">附近 Wiki</button>
-    <button type="button" role="tab" data-tab="lookup" title="点地图上的东西，查 Wikidata 资料">检索</button>
+    <button type="button" role="tab" data-tab="lookup" title="按周围范围或当前视野检索数据">检索</button>
   </div>
   <div id="tm-list" class="tm-list"></div>
   <div id="tm-wiki" class="tm-wiki" role="region" aria-label="Wikipedia article" hidden>
@@ -956,7 +957,6 @@ export class MapUI {
       if (this.currentPlace) this.closePlace()
       this.overlay?.closeCard()
       this.tab = tab
-      this.lookup?.setActive(tab === 'lookup')
       this.state.lastTab = tab
       this.drawActiveRoute()
       saveState(this.ctx, this.state)
@@ -1093,6 +1093,7 @@ export class MapUI {
     if (!this.panelEl.hidden) this.rememberRealView()
     this.setMapTool('browse')
     this.panelEl.hidden = true
+    this.lookup?.setActive(false)
     this.ctx = this.liveContext()
     this.state.lastMapMode = 'layer'
     saveState(this.ctx, this.state)
@@ -1123,6 +1124,7 @@ export class MapUI {
     this.rememberRealView()
     this.setMapTool('browse')
     this.panelEl.hidden = true
+    this.lookup?.setActive(false)
     this.state.lastMapMode = 'real'
     this.state.wikiOpen = !this.wikiEl.hidden
     saveState(this.ctx, this.state)
@@ -1203,7 +1205,7 @@ export class MapUI {
     map.on('move', () => this.updateRouteWidthHandle())
     map.on('moveend', () => {
       const current = this.map
-      if (current && !this.panelEl.hidden) this.overlay?.onMoveEnd()
+      if (current && !this.panelEl.hidden) { this.overlay?.onMoveEnd(); this.lookup?.geometryChanged() }
       if (!current || this.panelEl.hidden || this.viewRestoring) return
       this.rememberRealView()
       saveState(this.ctx, this.state)
@@ -1214,6 +1216,7 @@ export class MapUI {
       this.drawActiveRoute()
       this.updatePoiSource()
       this.overlay?.onStyleLoad()
+      this.lookup?.showMarkers()
     })
     map.once('load', () => this.drawRadius())
     map.once('idle', () => this.drawRadius())
@@ -1248,6 +1251,7 @@ export class MapUI {
       toast: (text) => this.toast(text),
       flyTo: (lng, lat) => this.map?.flyTo({ center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15) }),
       openDetail: (element) => {
+        this.closeWiki(false)
         this.overlayDetail = element
         this.currentPlace = null
         this.placeEl.hidden = true
@@ -1264,6 +1268,7 @@ export class MapUI {
         this.toggleRealRouteShelf()
       },
       timeChanged: () => this.lookup?.timeChanged(),
+      lookupDetail: (target) => this.lookup?.detail(target),
     })
     this.overlay.mount()
     void this.overlay.start()
@@ -1273,6 +1278,7 @@ export class MapUI {
         const bounds = this.map?.getBounds()
         return {
           timeline: this.overlay?.timelineWindow(),
+          timeLayers: this.overlay?.lookupTimeLayers(),
           view: bounds ? [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()] : undefined,
           position: this.state.positionCleared ? null : { lat: this.state.center.lat, lng: this.state.center.lng },
           radiusM: this.settings.radiusM,
@@ -1285,10 +1291,11 @@ export class MapUI {
       flyTo: (lng, lat) => this.map?.flyTo({ center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15) }),
       openWiki: (lang, title) => void this.openWiki({ lang, title, pageId: 0, dist: 0 }),
       addLayer: async (draft) => { await this.overlay?.addLookupLayer(draft) },
+      addAreaLayer: async (name, entries, labels) => { await this.overlay?.addLookupArea(name, entries, labels) },
+      showArea: (entries, selected) => this.drawLookupMarkers(entries, selected),
       dialogHost: () => (this.panelEl?.querySelector('.tm-map-shell')?.closest('.tm-panel') as HTMLElement | null) ?? this.panelEl ?? document.body,
     })
-    this.lookup.setActive(this.tab === 'lookup')
-    if (this.tab === 'lookup') this.renderList()
+    this.renderList()
   }
 
   private saveOverlayPrefs(next: OverlayPrefs): void {
@@ -1299,6 +1306,7 @@ export class MapUI {
 
 
   private drawRadius(): void {
+    this.lookup?.geometryChanged()
     const map = this.map
     if (!map || !this.mapStyleReady) return
     const data = this.state.positionCleared
@@ -1610,8 +1618,10 @@ export class MapUI {
       return
     }
     if (this.mapTool === 'draw') return
-    this.identifyForLookup(event, poi)
-    if (this.tab === 'lookup') return
+    if (this.tab === 'lookup' && this.map?.getLayer('tm-lookup-markers')) {
+      const hit = this.map.queryRenderedFeatures(event.point, { layers: ['tm-lookup-markers'] })[0]
+      if (hit?.properties?.id) { this.lookup?.selectArea(String(hit.properties.id), true); return }
+    }
     if (poi) { this.openPlace(poi); return }
     if (this.overlay?.clickMap(event)) return
     if (this.handlePoiMapClick(event)) return
@@ -1619,7 +1629,9 @@ export class MapUI {
       ? this.map.queryRenderedFeatures(event.point).find((item) =>
           !item.layer.id.startsWith('tm-') && (item.properties?.name || item.properties?.['name:en']))
       : undefined
+    const base = feature && baseTarget(feature, { lat, lng }, this.settings.wikiLangs)
     const current: Place = {
+      tags: base ? Object.fromEntries(Object.entries(base.props).filter(([, value]) => typeof value === 'string')) as Record<string, string> : undefined,
       id: `point:${lat.toFixed(6)},${lng.toFixed(6)}`,
       name: feature?.properties?.name ?? feature?.properties?.['name:en'] ?? `${lat.toFixed(5)}, ${lng.toFixed(5)}`,
       lat, lng,
@@ -1632,17 +1644,38 @@ export class MapUI {
     }).catch(() => undefined)
   }
 
-  /** "这里有" for the lookup tab: every place, overlay record and base-map label under the click. */
-  private identifyForLookup(event: MapMouseEvent, poi: Place | undefined): void {
-    if (!this.lookup) return
-    const click = event.lngLat.wrap()
-    const at = { lat: click.lat, lng: click.lng }
-    const base = this.map && this.mapStyleReady
-      ? this.map.queryRenderedFeatures(event.point).filter((feature) => !feature.layer.id.startsWith('tm-'))
-        .flatMap((feature) => baseTarget(feature, at, this.settings.wikiLangs) ?? [])
-      : []
-    const targets = uniqueTargets([...(poi ? [placeTarget(poi)] : []), ...(this.overlay?.targetsAt(event) ?? []), ...base])
-    this.lookup.setTargets(targets, at)
+  private drawLookupMarkers(entries: readonly LookupAreaEntry[], selected?: string): void {
+    const map = this.map
+    if (!map || !this.mapStyleReady) return
+    const source = map.getSource('tm-lookup-markers') as GeoJSONSource | undefined
+    const data: FeatureCollection<Point> = { type: 'FeatureCollection', features: entries.map((entry) => ({
+      type: 'Feature', geometry: { type: 'Point', coordinates: [entry.lng, entry.lat] },
+      properties: { id: entry.id, selected: entry.id === selected },
+    })) }
+    if (source) { source.setData(data); return }
+    if (!entries.length) return
+    for (const active of [false, true]) {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 22
+      const context = canvas.getContext('2d')
+      if (!context) return
+      context.beginPath()
+      context.moveTo(11, 2); context.lineTo(20, 11); context.lineTo(11, 20); context.lineTo(2, 11)
+      context.closePath()
+      context.fillStyle = active ? '#ffe6aa' : '#ac662e'
+      context.strokeStyle = active ? '#111921' : '#fff3d7'
+      context.lineWidth = 2
+      context.fill(); context.stroke()
+      const image = active ? 'tm-lookup-diamond-active' : 'tm-lookup-diamond'
+      if (!map.hasImage(image)) map.addImage(image, context.getImageData(0, 0, 22, 22))
+    }
+    map.addSource('tm-lookup-markers', { type: 'geojson', data })
+    map.addLayer({ id: 'tm-lookup-markers', type: 'symbol', source: 'tm-lookup-markers', layout: {
+      'icon-image': ['case', ['boolean', ['get', 'selected'], false], 'tm-lookup-diamond-active', 'tm-lookup-diamond'],
+      'icon-allow-overlap': true, 'icon-ignore-placement': true,
+      'icon-size': ['case', ['boolean', ['get', 'selected'], false], 1, 0.66],
+      'symbol-sort-key': ['case', ['boolean', ['get', 'selected'], false], 1, 0],
+    } })
   }
 
   private scheduleRefresh(delay = 650): void {
@@ -2118,15 +2151,13 @@ export class MapUI {
 
   private renderList(): void {
     if (!this.wikiEl.hidden) return
-    if (this.tab === 'lookup' && this.lookup) {
-      if (this.lookup.element.parentElement !== this.listEl || this.listEl.childElementCount !== 1) this.listEl.replaceChildren(this.lookup.element)
-      return
-    }
     if (this.overlayDetail) {
+      this.lookup?.setActive(this.lookup.isDetailWithin(this.overlayDetail))
       if (this.overlayDetail.parentElement !== this.listEl || this.listEl.childElementCount !== 1) this.listEl.replaceChildren(this.overlayDetail)
       return
     }
     if (this.currentPlace) {
+      this.lookup?.setActive(this.lookup.isDetailWithin(this.placeEl, `real:${this.currentPlace.id}`))
       this.placeEl.classList.add('tm-place-inline')
       this.placeEl.hidden = false
       if (this.placeEl.parentElement !== this.listEl) {
@@ -2135,6 +2166,13 @@ export class MapUI {
       this.renderPlace()
       return
     }
+
+    if (this.tab === 'lookup' && this.lookup && !this.panelEl.hidden) {
+      if (this.lookup.element.parentElement !== this.listEl) this.listEl.replaceChildren(this.lookup.element)
+      this.lookup.showArea()
+      return
+    }
+    this.lookup?.setActive(false)
 
     const active = document.activeElement
     const activeNote =
@@ -2578,7 +2616,12 @@ export class MapUI {
       this.sync()
     })
     links.append(wikiText)
-    this.placeInfoEl.replaceChildren(source, links)
+    const lookup = this.lookup?.detail(() => {
+      const target = placeTarget(place)
+      const wikipedia = realLinks(place).find((url) => wikiArticleLink(url))
+      return { ...target, wikipedia: target.wikipedia ?? wikipedia }
+    })
+    this.placeInfoEl.replaceChildren(source, links, ...(lookup ? [lookup] : []))
     this.placeInfoEl.dataset.placeKey = key
     this.placeInfoEl.hidden = false
     this.panelEl.querySelector('#tm-place-note-ai')!.replaceChildren(this.realPlaceCheck(place, 'note'))
@@ -3946,6 +3989,7 @@ export class MapUI {
     const raw = Number(this.radiusInputEl.value)
     const value = Number.isFinite(raw) ? Math.min(1000, Math.max(25, Math.round(raw))) : this.settings.radiusM
     this.settings = { ...this.settings, radiusM: value }
+    this.lookup?.geometryChanged()
     this.seq += 1
     this.poiSeq += 1
     this.updatePoiSource()
@@ -4330,6 +4374,7 @@ export class MapUI {
     this.state.wikiOpen = false
     saveState(this.ctx, this.state)
     if (!restoreFocus) return
+    this.renderList()
     if (previous) {
       this.listEl.scrollTop = previous.scroll
       if (previous.trigger?.isConnected) previous.trigger.focus({ preventScroll: true })
@@ -4344,6 +4389,7 @@ export class MapUI {
     if (this.wikiEl.hidden) {
       this.wikiReturn = { trigger: document.activeElement instanceof HTMLElement ? document.activeElement : null, scroll: this.listEl.scrollTop }
     }
+    this.lookup?.setActive(false)
     this.listEl.hidden = true
     this.wikiEl.hidden = false
     this.wikiMode = mode

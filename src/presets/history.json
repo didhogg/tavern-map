@@ -20,5 +20,25 @@
     "facts",
     "count"
   ],
-  "ai": "{kind}：{valueLabel}（{when}）"
+  "ai": "{kind}：{valueLabel}（{when}）",
+  "area": {
+    "keep": "any",
+    "properties": [
+      "P571",
+      "P1619",
+      "P576",
+      "P3999",
+      "P585",
+      "P580",
+      "P793"
+    ]
+  },
+  "listTags": {
+    "by": "century",
+    "property": "P571"
+  },
+  "resultTags": {
+    "by": "column",
+    "column": "kind"
+  }
 }

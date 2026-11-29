@@ -11,10 +11,11 @@
  * User-Agent). The query service rate-limits per client; a 429 pauses all queries until the
  * time the server asks for, and the lookup tab shows the wait.
  */
-import { WBK, simplifyPropertyClaims, simplifySparqlResults } from 'wikibase-sdk'
+import { WBK, simplifyClaims, simplifyPropertyClaims, simplifySparqlResults } from 'wikibase-sdk'
 import { cacheGet, cachePut } from './cache'
 import { wikiNearby, wikiPage } from './wiki'
-import type { LookupEntity, LookupRow, LookupTarget } from './retrieval-types'
+import { haversine } from './geo'
+import type { LookupArea, LookupAreaEntry, LookupEntity, LookupRow, LookupTarget } from './retrieval-types'
 
 export const WIKIDATA_SPARQL = 'https://query.wikidata.org/sparql'
 const RECONCILE = 'https://wikidata-reconciliation.wmcloud.org'
@@ -31,6 +32,9 @@ export type QueryTable = { columns: string[]; rows: LookupRow[] }
 
 export type LinkResult = { id: string; via: string }
 
+/** Entries of an area; `truncated` = the service returned its maximum and more may exist. */
+export type AreaResult = { entries: LookupAreaEntry[]; truncated: boolean }
+
 export type LookupDatabase = {
   id: string
   label: string
@@ -38,6 +42,10 @@ export type LookupDatabase = {
   entity(id: string, langs: string[]): Promise<LookupEntity>
   facts(id: string, properties: string[], langs: string[]): Promise<LookupRow[]>
   query(sparql: string, onWait?: (seconds: number) => void): Promise<QueryTable>
+  /** Every entry with coordinates in an area, with its claims (not the rate-limited query service). */
+  area(area: LookupArea, langs: string[], refresh?: boolean): Promise<AreaResult>
+  /** Names of item / property ids in the reader's languages. */
+  labels(ids: string[], langs: string[]): Promise<Map<string, string>>
   text(entity: LookupEntity): Promise<string | undefined>
   entityUrl(id: string): string
   queryUrl(sparql: string): string
@@ -166,32 +174,137 @@ const pickText = (texts: Record<string, { value: string }> | undefined, langs: s
 
 const languageList = (langs: string[]) => [...new Set([...langs, 'mul', 'en'])]
 
+const entityKey = (id: string, langs: string[]) => `wd-entity:${id}:${langs.join(',')}`
+
+async function cachedEntity(id: string, langs: string[]): Promise<ApiEntity | undefined> {
+  const cached = await cacheGet<{ at: number; entity: ApiEntity }>(entityKey(id, langs))
+  return cached && Date.now() - cached.at < CACHE_DAYS * 864e5 ? cached.entity : undefined
+}
+
+/** Many entries in full, 50 per request (the entity API limit); each one is cached like fullEntity. */
+async function manyEntities(ids: string[], langs: string[]): Promise<Map<string, ApiEntity>> {
+  const result = new Map<string, ApiEntity>()
+  const missing: string[] = []
+  await Promise.all([...new Set(ids)].map(async (id) => {
+    const cached = await cachedEntity(id, langs)
+    if (cached) result.set(id, cached)
+    else missing.push(id)
+  }))
+  if (!missing.length) return result
+  const urls = wbk.getManyEntities({ ids: missing as Array<`Q${number}`>, languages: languageList(langs), props: ['labels', 'descriptions', 'claims', 'sitelinks'] })
+  for (const url of urls) {
+    const data = await getJson<{ entities?: Record<string, ApiEntity> }>(url, { headers: HEADERS })
+    const writes: Array<Promise<void>> = []
+    for (const entity of Object.values(data.entities ?? {})) {
+      if (!entity.id || entity.missing !== undefined) continue
+      result.set(entity.id, entity)
+      writes.push(cachePut(entityKey(entity.id, langs), { at: Date.now(), entity }))
+    }
+    await Promise.all(writes)
+  }
+  return result
+}
+
 async function fullEntity(id: string, langs: string[]): Promise<ApiEntity> {
-  const key = `wd-entity:${id}:${langs.join(',')}`
-  const cached = await cacheGet<{ at: number; entity: ApiEntity }>(key)
-  if (cached && Date.now() - cached.at < CACHE_DAYS * 864e5) return cached.entity
-  const url = wbk.getEntities({ ids: [id as `Q${number}`], languages: languageList(langs), props: ['labels', 'descriptions', 'claims', 'sitelinks'] })
-  const data = await getJson<{ entities?: Record<string, ApiEntity> }>(url, { headers: HEADERS })
-  const entity = Object.values(data.entities ?? {})[0]
-  if (!entity || entity.missing !== undefined) throw new Error(`Wikidata 没有 ${id}`)
-  await cachePut(key, { at: Date.now(), entity })
+  const entity = (await manyEntities([id], langs)).get(id)
+  if (!entity) throw new Error(`Wikidata 没有 ${id}`)
   return entity
 }
+
+/** Names already read in this session (item and property names hardly change). */
+const labelMemory = new Map<string, string>()
 
 /** Labels of many ids, 50 per request (the entity API limit). */
 async function labels(ids: string[], langs: string[]): Promise<Map<string, string>> {
   const result = new Map<string, string>()
-  const unique = [...new Set(ids)]
-  if (!unique.length) return result
-  const urls = wbk.getManyEntities({ ids: unique as Array<`Q${number}`>, languages: languageList(langs), props: ['labels'] })
+  const memo = (id: string) => `${langs.join(',')}:${id}`
+  const unique = [...new Set(ids)].filter((id) => /^[QP]\d+$/.test(id))
+  const missing = unique.filter((id) => { const known = labelMemory.get(memo(id)); if (known) result.set(id, known); return !known })
+  if (!missing.length) return result
+  const urls = wbk.getManyEntities({ ids: missing as Array<`Q${number}`>, languages: languageList(langs), props: ['labels'] })
   for (const url of urls) {
     const data = await getJson<{ entities?: Record<string, ApiEntity> }>(url, { headers: HEADERS })
     for (const entity of Object.values(data.entities ?? {})) {
       const label = pickText(entity.labels, langs)
-      if (label) result.set(entity.id, label)
+      if (!label) continue
+      result.set(entity.id, label)
+      labelMemory.set(memo(entity.id), label)
     }
   }
   return result
+}
+
+// ── area: entries with coordinates around a point or inside the view ─────────
+
+/** GeoData limits on wikidata.org (gsradius 10–10000 m, gslimit ≤ 500, bounding box ≈ 20 km). */
+export const AREA_MAX_RADIUS_M = 10000
+const AREA_LIMIT = 500
+
+type GeoHit = { title: string; lat: number; lon: number; dist?: number }
+
+/** The GeoData `list=geosearch` request of an area (the API behind Special:Nearby). */
+export function geosearchUrl(area: LookupArea): string {
+  const params = new URLSearchParams({ action: 'query', list: 'geosearch', gslimit: String(AREA_LIMIT), gsnamespace: '0', format: 'json', origin: '*' })
+  if (area.kind === 'circle') {
+    params.set('gscoord', `${area.lat}|${area.lng}`)
+    params.set('gsradius', String(Math.round(Math.min(AREA_MAX_RADIUS_M, Math.max(10, area.radiusM)))))
+  } else params.set('gsbbox', `${area.north}|${area.west}|${area.south}|${area.east}`)
+  return `https://www.wikidata.org/w/api.php?${params}`
+}
+
+/** Centre of an area, where distances are measured from. */
+export function areaCentre(area: LookupArea): { lat: number; lng: number } {
+  return area.kind === 'circle' ? { lat: area.lat, lng: area.lng } : { lat: (area.south + area.north) / 2, lng: (area.west + area.east) / 2 }
+}
+
+type TypedValue = { value: unknown; datatype?: string }
+
+/** Main (best-rank) values of every property as text: ids, astronomical dates, other values. */
+export function claimValues(claims: Record<string, unknown[]> | undefined): Record<string, string[]> {
+  if (!claims) return {}
+  const simple = simplifyClaims(claims as never, { keepTypes: true, timeConverter: 'simple-day' }) as unknown as Record<string, TypedValue[]>
+  return Object.fromEntries(Object.entries(simple).map(([property, values]) => [property, values.flatMap(({ value, datatype }) => {
+    if (value === null || value === undefined) return []
+    if (Array.isArray(value)) return [value.join(',')]
+    if (typeof value === 'object') return []
+    return [datatype === 'time' ? astronomicalDay(String(value)) : String(value)]
+  })]))
+}
+
+/** Entries of an area from geosearch hits and their entity records. */
+export function areaEntries(hits: GeoHit[], entities: Map<string, ApiEntity>, area: LookupArea, langs: string[]): LookupAreaEntry[] {
+  const centre = areaCentre(area)
+  return hits.flatMap((hit) => {
+    const entity = entities.get(hit.title)
+    if (!entity) return []
+    return [{
+      id: hit.title,
+      label: pickText(entity.labels, langs) ?? hit.title,
+      ...(pickText(entity.descriptions, langs) ? { description: pickText(entity.descriptions, langs) } : {}),
+      lat: hit.lat,
+      lng: hit.lon,
+      dist: hit.dist ?? haversine(centre.lat, centre.lng, hit.lat, hit.lon),
+      claims: claimValues(entity.claims),
+    }]
+  }).sort((a, b) => a.dist - b.dist)
+}
+
+async function area(where: LookupArea, langs: string[], refresh = false): Promise<AreaResult> {
+  type Answer = { query?: { geosearch?: GeoHit[] }; error?: { code?: string; info?: string } }
+  const url = geosearchUrl(where)
+  const key = `wd-area:${url}`
+  const cached = await cacheGet<{ at: number; data: Answer }>(key)
+  const data = !refresh && cached && Date.now() - cached.at < CACHE_DAYS * 864e5
+    ? cached.data : await getJson<Answer>(url, { headers: HEADERS })
+  if (data.error) {
+    if (data.error.code === 'cirrussearch-too-busy-error') throw new Error('Wikidata 范围检索暂时繁忙，可以稍后刷新。')
+    if (data.error.code === 'toobig' || /bounding box.*too big/i.test(data.error.info ?? '')) throw new Error('视野太大，放大地图后再查（最多约 20 公里见方）')
+    throw new Error(`按坐标找条目失败：${data.error.info ?? data.error.code}`)
+  }
+  if (!cached || cached.data !== data) await cachePut(key, { at: Date.now(), data })
+  const hits = (data.query?.geosearch ?? []).filter((hit) => /^Q[1-9]\d*$/.test(hit.title) && Number.isFinite(hit.lat) && Number.isFinite(hit.lon))
+  const entities = await manyEntities(hits.map((hit) => hit.title), langs)
+  return { entries: areaEntries(hits, entities, where, langs), truncated: hits.length >= AREA_LIMIT }
 }
 
 function toEntity(raw: ApiEntity, langs: string[]): LookupEntity {
@@ -360,6 +473,8 @@ export const wikidata: LookupDatabase = {
   },
   facts,
   query,
+  area,
+  labels,
   async text(entity) {
     if (!entity.wiki) return undefined
     const page = await wikiPage({ lang: entity.wiki.lang, title: entity.wiki.title, pageId: 0, dist: 0 })
