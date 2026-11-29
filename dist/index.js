@@ -51583,9 +51583,7 @@ function e5(e) {
 }
 function t5(e, t, n) {
 	let r = t.area, i = (t) => !!e.claims[t]?.length;
-	if (r?.keep === "any" && !r.properties.some(i) || r?.keep === "value" && (!i(r.property) || r.values?.length && !e.claims[r.property].some((e) => r.values.includes(e)))) return !1;
-	let a = n && e5(e);
-	return !a || YF(a, n);
+	return r?.keep === "any" && !r.properties.some(i) || r?.keep === "value" && (!i(r.property) || r.values?.length && !e.claims[r.property].some((e) => r.values.includes(e))) ? !1 : !n || YF(e5(e), n);
 }
 function n5(e, t = {
 	by: "value",
@@ -62144,12 +62142,12 @@ var Pre = (e) => e ? e.map((e) => e.toFixed(3)).join(",") : "", Fre = class {
 		this.setActive(!1), this.timeTimer !== void 0 && window.clearTimeout(this.timeTimer);
 	}
 	context() {
-		let e = this.host.context();
+		let e = this.host.context(), t = this.time.mode === "preset" && !e.timeline ? { mode: "none" } : this.time;
 		return {
 			...e,
 			view: this.usesView() ? this.runView ?? e.view : e.view,
 			langs: this.host.langs(),
-			time: this.time
+			time: t
 		};
 	}
 	usesView(e = this.preset()) {

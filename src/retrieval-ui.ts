@@ -351,7 +351,8 @@ export class LookupPanel {
 
   private context(): LookupContext {
     const context = this.host.context()
-    return { ...context, view: this.usesView() ? this.runView ?? context.view : context.view, langs: this.host.langs(), time: this.time }
+    const time = this.time.mode === 'preset' && !context.timeline ? { mode: 'none' as const } : this.time
+    return { ...context, view: this.usesView() ? this.runView ?? context.view : context.view, langs: this.host.langs(), time }
   }
 
   private usesView(preset = this.preset()): boolean {

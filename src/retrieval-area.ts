@@ -25,8 +25,7 @@ export function matchAreaEntry(entry: LookupAreaEntry, preset: LookupPreset, spa
   if (rule?.keep === 'any' && !rule.properties.some(has)) return false
   if (rule?.keep === 'value' && (!has(rule.property) ||
     (rule.values?.length && !entry.claims[rule.property].some((value) => rule.values!.includes(value))))) return false
-  const time = span && areaEntryTime(entry)
-  return !time || overlaps(time, span)
+  return !span || overlaps(areaEntryTime(entry), span)
 }
 
 export function areaTags(entry: LookupAreaEntry, grouping: LookupListTags = { by: 'value', property: 'P31' }): string[] {

@@ -266,6 +266,9 @@ test('range presets filter dates and group each item by all of its matching type
   assert.ok(!matchAreaEntry(event, history, { start: 1500, end: 1501 }))
   assert.ok(matchAreaEntry(event, history, { start: 2013, end: 2014 }))
   assert.ok(!matchAreaEntry({ ...hall, claims: { P31: ['Q2'] } }, history, null))
+  const undated = { ...hall, claims: { P793: ['Q33'] } }
+  assert.ok(matchAreaEntry(undated, history, null))
+  assert.ok(!matchAreaEntry(undated, history, { start: 1500, end: 1501 }))
   assert.deepEqual(resultTags({ kind: '文物等级' }, history), ['文物等级'])
   assert.deepEqual(resultTags({ prop: 'P625' }, builtin('builtin-general')), ['位置'])
 })
