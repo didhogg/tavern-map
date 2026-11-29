@@ -1295,6 +1295,8 @@ export class MapUI {
       showArea: (entries, selected) => this.drawLookupMarkers(entries, selected),
       dialogHost: () => (this.panelEl?.querySelector('.tm-map-shell')?.closest('.tm-panel') as HTMLElement | null) ?? this.panelEl ?? document.body,
     })
+    // A restored place can be rendered before the map and lookup panel exist.
+    delete this.placeInfoEl.dataset.placeKey
     this.renderList()
   }
 

@@ -63369,7 +63369,7 @@ var Vre = `
 			},
 			showArea: (e, t) => this.drawLookupMarkers(e, t),
 			dialogHost: () => this.panelEl?.querySelector(".tm-map-shell")?.closest(".tm-panel") ?? this.panelEl ?? document.body
-		}), this.renderList();
+		}), delete this.placeInfoEl.dataset.placeKey, this.renderList();
 	}
 	saveOverlayPrefs(e) {
 		this.settings = {
