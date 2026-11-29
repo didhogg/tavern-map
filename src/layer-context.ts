@@ -285,7 +285,6 @@ export function buildMapContexts(
   layer: string,
   settings: { realMapContext: boolean; layerMapContext: boolean },
 ): string {
-  if (settings.layerMapContext && layer.trim()) return layer.trim()
-  if (settings.realMapContext && real.trim()) return real.trim()
-  return ''
+  return [settings.realMapContext ? real.trim() : '', settings.layerMapContext ? layer.trim() : '']
+    .filter(Boolean).join('\n\n')
 }

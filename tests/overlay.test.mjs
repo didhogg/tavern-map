@@ -335,3 +335,15 @@ test('store: original file is kept byte for byte; export and import round-trip',
   assert.equal(await store.getOverlayFile('stored1'), undefined)
   assert.deepEqual((await store.listOverlays()).map((item) => item.id), ['online1'])
 })
+
+test('overlay lookup matches a road crossing the view and an enclosing area', () => {
+  const box = { west: -0.001, south: -0.001, east: 0.001, north: 0.001 }
+  const road = { type: 'LineString', coordinates: [[-0.02, 0], [0.02, 0]] }
+  const outside = { type: 'LineString', coordinates: [[-0.02, 0.01], [0.02, 0.01]] }
+  const area = { type: 'Polygon', coordinates: [[[-0.02, -0.02], [0.02, -0.02], [0.02, 0.02], [-0.02, 0.02], [-0.02, -0.02]]] }
+  assert.ok(query.geometryIntersectsBox(road, box))
+  assert.ok(query.geometryIntersectsBox(area, box))
+  assert.ok(!query.geometryIntersectsBox(outside, box))
+  assert.equal(query.geometryDistance(road, { lat: 0, lng: 0 }), 0)
+  assert.equal(query.geometryDistance(area, { lat: 0, lng: 0 }), 0)
+})

@@ -108,3 +108,14 @@ test('place Wiki links resolve Wikipedia titles and IDs without accepting lookal
   assert.equal(wikiArticleLink('https://en.wikipedia.org/wiki/Grand_Central_Terminal#History')?.title, 'Grand Central Terminal')
   assert.equal(wikiArticleLink('https://en.wikipedia.org.example.com/wiki/Test'), undefined)
 })
+
+test('both map contexts can be injected together or independently', async () => {
+  const { buildMapContexts } = await import('../src/layer-context.ts')
+  for (const realMapContext of [true, false]) {
+    for (const layerMapContext of [true, false]) {
+      const result = buildMapContexts('现实地图资料', '图层地图资料', { realMapContext, layerMapContext })
+      assert.equal(result.includes('现实地图资料'), realMapContext)
+      assert.equal(result.includes('图层地图资料'), layerMapContext)
+    }
+  }
+})

@@ -12,6 +12,7 @@
  * time the server asks for, and the lookup tab shows the wait.
  */
 import { WBK, simplifyClaims, simplifyPropertyClaims, simplifySparqlResults } from 'wikibase-sdk'
+import { parseTimeValue } from './overlay-time'
 import { cacheGet, cachePut } from './cache'
 import { wikiNearby, wikiPage } from './wiki'
 import { haversine } from './geo'
@@ -31,6 +32,31 @@ const wbk = WBK({ instance: 'https://www.wikidata.org', sparqlEndpoint: WIKIDATA
 export type QueryTable = { columns: string[]; rows: LookupRow[] }
 
 export type LinkResult = { id: string; via: string }
+
+/** Dates qualifying a fact can make a place relevant even without a recorded opening date. */
+function datedClaims(claims: ApiEntity['claims']): NonNullable<LookupAreaEntry['evidence']> {
+  const time = (value?: unknown) => {
+    const item = value as { datavalue?: { value?: { time?: string; precision?: number } } } | undefined
+    const raw = item?.datavalue?.value
+    const parts = /^([+-]?\d+)-(\d\d)-(\d\d)T/.exec(raw?.time ?? '')
+    if (!parts || !raw?.precision || raw.precision < 9) return null
+    const year = Number(parts[1]) + (parts[1].startsWith('-') ? 1 : 0)
+    const precision = raw.precision
+    const date = [year, ...(precision >= 10 ? [parts[2]] : []), ...(precision >= 11 ? [parts[3]] : [])].join('-')
+    return parseTimeValue(date)
+  }
+  return ['P793', 'P1435', 'P1082', 'P17', 'P131', 'P37', 'P366'].flatMap((property) =>
+    (claims?.[property] ?? []).flatMap((raw) => {
+      const statement = raw as { rank?: string; qualifiers?: Record<string, unknown[]> }
+      if (statement.rank === 'deprecated') return []
+      const start = time(statement.qualifiers?.P580?.[0])
+      const end = time(statement.qualifiers?.P582?.[0])
+      const point = time(statement.qualifiers?.P585?.[0])
+      if (point) return [point]
+      if (start && end && start.start < end.end) return [{ start: start.start, end: end.end }]
+      return start ? [start] : end ? [end] : []
+    }))
+}
 
 /** Entries of an area; `truncated` = the service returned its maximum and more may exist. */
 export type AreaResult = { entries: LookupAreaEntry[]; truncated: boolean }
@@ -90,7 +116,10 @@ export function wikipediaPageOf(value: unknown): { lang: string; title: string }
   if (typeof value !== 'string' || !value.trim()) return undefined
   const text = value.trim()
   const url = /^https?:\/\/([a-z][a-z0-9-]*)\.(?:m\.)?wikipedia\.org\/wiki\/([^?#]+)/i.exec(text)
-  if (url) return { lang: url[1].toLowerCase(), title: decodeURIComponent(url[2]).replaceAll('_', ' ') }
+  if (url) {
+    try { return { lang: url[1].toLowerCase(), title: decodeURIComponent(url[2]).replaceAll('_', ' ') } }
+    catch { return undefined }
+  }
   const tag = /^([a-z][a-z0-9-]{1,11}):(.+)$/i.exec(text)
   return tag ? { lang: tag[1].toLowerCase(), title: tag[2].trim() } : undefined
 }
@@ -277,6 +306,7 @@ export function areaEntries(hits: GeoHit[], entities: Map<string, ApiEntity>, ar
   return hits.flatMap((hit) => {
     const entity = entities.get(hit.title)
     if (!entity) return []
+    const wiki = toEntity(entity, langs).wiki
     return [{
       id: hit.title,
       label: pickText(entity.labels, langs) ?? hit.title,
@@ -285,6 +315,8 @@ export function areaEntries(hits: GeoHit[], entities: Map<string, ApiEntity>, ar
       lng: hit.lon,
       dist: hit.dist ?? haversine(centre.lat, centre.lng, hit.lat, hit.lon),
       claims: claimValues(entity.claims),
+      evidence: datedClaims(entity.claims),
+      ...(wiki ? { wikipedia: `${wiki.lang}:${wiki.title}` } : {}),
     }]
   }).sort((a, b) => a.dist - b.dist)
 }
@@ -308,7 +340,8 @@ async function area(where: LookupArea, langs: string[], refresh = false): Promis
 }
 
 function toEntity(raw: ApiEntity, langs: string[]): LookupEntity {
-  const lang = langs.find((code) => raw.sitelinks?.[`${code}wiki`])
+  const lang = [...langs, 'en'].find((code) => raw.sitelinks?.[`${code}wiki`])
+    ?? Object.keys(raw.sitelinks ?? {}).find((key) => /^[a-z-]+wiki$/.test(key) && !['commonswiki', 'specieswiki', 'wikidatawiki'].includes(key))?.slice(0, -4)
   const coord = raw.claims?.P625 ? simplifyPropertyClaims(raw.claims.P625 as never)[0] : undefined
   return {
     id: raw.id,
@@ -335,8 +368,15 @@ async function facts(id: string, properties: string[], langs: string[]): Promise
   const claims = properties.flatMap((property) => {
     const list = raw.claims?.[property]
     if (!list) return []
-    const simple = simplifyPropertyClaims(list as never, { keepQualifiers: true, keepTypes: true, keepNonDeprecated: true, timeConverter: 'simple-day' }) as unknown as SimpleClaim[]
-    return simple.map((claim) => ({ property, claim }))
+    return list.flatMap((statement) => {
+      const simple = simplifyPropertyClaims([statement] as never, { keepQualifiers: true, keepTypes: true, keepNonDeprecated: true, timeConverter: 'simple-day' }) as unknown as SimpleClaim[]
+      const raw = statement as {
+        mainsnak?: { datavalue?: { value?: { precision?: number } } }
+        qualifiers?: Record<string, Array<{ datavalue?: { value?: { precision?: number } } }>>
+        references?: Array<{ snaks?: { P854?: Array<{ datavalue?: { value?: string } }> } }>
+      }
+      return simple.map((claim) => ({ property, claim, raw }))
+    })
   })
   const ids = [...properties, ...claims.map(({ claim }) => claim.value).filter((value): value is string => typeof value === 'string' && /^[QP]\d+$/.test(value))]
   const names = await labels(ids, langs)
@@ -345,20 +385,28 @@ async function facts(id: string, properties: string[], langs: string[]): Promise
     const raw = value && typeof value === 'object' && 'value' in value ? (value as { value: unknown }).value : value
     return raw === undefined || raw === null ? undefined : astronomicalDay(String(raw))
   }
-  return claims.map(({ property, claim }) => {
+  return claims.map(({ property, claim, raw }) => {
     const isTime = claim.datatype === 'time'
     const value = Array.isArray(claim.value) ? claim.value.join(', ') : isTime ? day(claim.value) ?? '' : String(claim.value ?? '')
     const first = (qualifier: string) => claim.qualifiers?.[qualifier]?.[0]
-    const start = day(first('P580') ?? first('P585'))
+    const point = day(first('P585'))
+    const start = day(first('P580'))
     const end = day(first('P582'))
+    const precision = (prop: string) => raw.qualifiers?.[prop]?.[0]?.datavalue?.value?.precision
+    const sourceUrl = raw.references?.flatMap((ref) => ref.snaks?.P854 ?? [])
+      .map((url) => url.datavalue?.value).find((url) => typeof url === 'string' && /^https?:\/\//i.test(url))
+    const valuePrecision = raw.mainsnak?.datavalue?.value?.precision
     return {
       prop: property,
       propLabel: names.get(property) ?? property,
       value,
       valueLabel: names.get(value) ?? value,
       ...(isTime ? { valueType: 'time' } : {}),
-      ...(start !== undefined ? { start } : {}),
-      ...(end !== undefined ? { end } : {}),
+      ...(start !== undefined ? { start, ...(precision('P580') ? { startPrecision: String(precision('P580')) } : {}) } : {}),
+      ...(end !== undefined ? { end, ...(precision('P582') ? { endPrecision: String(precision('P582')) } : {}) } : {}),
+      ...(point !== undefined ? { point, ...(precision('P585') ? { pointPrecision: String(precision('P585')) } : {}) } : {}),
+      ...(isTime && valuePrecision ? { valuePrecision: String(valuePrecision) } : {}),
+      ...(sourceUrl ? { sourceUrl } : {}),
     }
   })
 }

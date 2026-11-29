@@ -131,7 +131,7 @@ export function loadSettings(ctx: { extensionSettings?: Record<string, unknown> 
     routePoiRadiusM: Math.round(
       number(value.routePoiRadiusM, DEFAULT_SETTINGS.routePoiRadiusM, 25, 500),
     ),
-    realMapContext: layerMapContext ? false : realMapContext,
+    realMapContext,
     overlay: normalizeOverlayPrefs(value.overlay),
     layerMapContext,
     realRouteMax: Math.round(number(value.realRouteMax, DEFAULT_SETTINGS.realRouteMax, 1, 30)),

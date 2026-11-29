@@ -5,22 +5,20 @@
   "builtin": true,
   "appliesTo": "entity",
   "kind": "sparql",
-  "query": "#TEMPLATE={\"template\":{\"zh\":\"?item 在 ?from 至 ?to 年间的沿革、归属和事件\",\"en\":\"History of ?item between ?from and ?to: founding, belonging and events\"},\"variables\":{\"?item\":{}}}\n# Named subqueries (WDQS query optimization guide): each part runs once on its own,\n# the time filter applies inside each part, labels are added only at the end.\nSELECT ?kind ?value ?valueLabel ?start ?end\nWITH {\n  SELECT ?kind ?value ?start ?end WHERE {\n    BIND(wd:Q1151087 AS ?item)\n    BIND(-10000 AS ?from)\n    BIND(10000 AS ?to)\n    {\n      VALUES (?p ?kind) { (wdt:P571 \"建立\") (wdt:P1619 \"启用\") (wdt:P576 \"废止\") (wdt:P3999 \"关闭\") }\n      ?item ?p ?start .\n      BIND(?start AS ?end)\n    } UNION {\n      VALUES (?claim ?ps ?kind) {\n        (p:P17 ps:P17 \"所属国家\") (p:P131 ps:P131 \"所属行政区\") (p:P276 ps:P276 \"位于\")\n        (p:P361 ps:P361 \"属于\") (p:P1365 ps:P1365 \"取代\") (p:P1366 ps:P1366 \"被取代\")\n        (p:P793 ps:P793 \"重要事件\") (p:P1435 ps:P1435 \"文物等级\")\n      }\n      ?item ?claim ?st . ?st ?ps ?value .\n      OPTIONAL { ?st pq:P580 ?start } OPTIONAL { ?st pq:P585 ?start } OPTIONAL { ?st pq:P582 ?end }\n    }\n    FILTER((!BOUND(?start) || YEAR(?start) <= ?to) && (!BOUND(?end) || YEAR(?end) >= ?from))\n  }\n} AS %own\nWITH {\n  SELECT ?value ?start ?end WHERE {\n    BIND(wd:Q1151087 AS ?item)\n    BIND(-10000 AS ?from)\n    BIND(10000 AS ?to)\n    ?value wdt:P276 ?item .\n    OPTIONAL { ?value wdt:P585 ?start } OPTIONAL { ?value wdt:P580 ?start } OPTIONAL { ?value wdt:P582 ?end }\n    FILTER((!BOUND(?start) || YEAR(?start) <= ?to) && (!BOUND(?end) || YEAR(?end) >= ?from))\n  } LIMIT 300\n} AS %events\nWITH {\n  SELECT ?value ?start ?end WHERE {\n    BIND(wd:Q1151087 AS ?item)\n    BIND(-10000 AS ?from)\n    BIND(10000 AS ?to)\n    BIND(1 AS ?radius)\n    ?item wdt:P625 ?here .\n    SERVICE wikibase:around { ?value wdt:P625 ?where . bd:serviceParam wikibase:center ?here . bd:serviceParam wikibase:radius ?radius . }\n    FILTER(?value != ?item)\n    ?value wdt:P571 ?start .\n    hint:Prior hint:runLast true .\n    OPTIONAL { ?value wdt:P576 ?end }\n    FILTER(YEAR(?start) <= ?to && (!BOUND(?end) || YEAR(?end) >= ?from))\n  } LIMIT 300\n} AS %nearby\nWHERE {\n  { INCLUDE %own } UNION { INCLUDE %events BIND(\"在这里发生\" AS ?kind) } UNION { INCLUDE %nearby BIND(\"附近当时存在\" AS ?kind) }\n  SERVICE wikibase:label { bd:serviceParam wikibase:language \"[AUTO_LANGUAGE],zh,en\". }\n}\nORDER BY ?start",
+  "query": "#TEMPLATE={\"template\":{\"zh\":\"?item 在 ?from 至 ?to 年间的沿革、归属和事件\",\"en\":\"History of ?item between ?from and ?to: founding, belonging and events\"},\"variables\":{\"?item\":{}}}\nSELECT ?kind ?fact ?value ?valueLabel ?point ?pointPrecision ?start ?startPrecision ?end ?endPrecision WHERE {\n  {\n    SELECT ?value WHERE {\n      BIND(wd:Q1151087 AS ?item)\n      ?value wdt:P276 ?item .\n    } LIMIT 100\n  }\n  BIND(-10000 AS ?from)\n  BIND(10000 AS ?to)\n  OPTIONAL { ?value p:P585/psv:P585 [ wikibase:timeValue ?point ; wikibase:timePrecision ?pointPrecision ] }\n  OPTIONAL { ?value p:P580/psv:P580 [ wikibase:timeValue ?start ; wikibase:timePrecision ?startPrecision ] }\n  OPTIONAL { ?value p:P582/psv:P582 [ wikibase:timeValue ?end ; wikibase:timePrecision ?endPrecision ] }\n  FILTER(BOUND(?point) || BOUND(?start) || BOUND(?end))\n  FILTER(!BOUND(?point) || (YEAR(?point) >= ?from && YEAR(?point) <= ?to))\n  FILTER((!BOUND(?start) || YEAR(?start) <= ?to) && (!BOUND(?end) || YEAR(?end) >= ?from))\n  BIND(\"此地纪年记录\" AS ?kind)\n  BIND(\"发生于此地\" AS ?fact)\n  SERVICE wikibase:label { bd:serviceParam wikibase:language \"[AUTO_LANGUAGE],zh,en\". }\n}\nORDER BY (COALESCE(?point, ?start, ?end))",
   "vars": {
     "?item": "target.id",
     "?from": "time.from",
-    "?to": "time.to",
-    "?radius": "radius"
+    "?to": "time.to"
   },
   "time": {
     "follow": "timeline",
     "fallback": null
   },
   "blocks": [
-    "facts",
-    "count"
+    "facts"
   ],
-  "ai": "{kind}：{valueLabel}（{when}）",
+  "ai": "{fact}：{valueLabel}（{when}）",
   "area": {
     "keep": "any",
     "properties": [
@@ -30,15 +28,19 @@
       "P3999",
       "P585",
       "P580",
-      "P793"
+      "P582",
+      "P793",
+      "P1082",
+      "P1435"
     ]
   },
   "listTags": {
-    "by": "century",
-    "property": "P571"
+    "by": "value",
+    "property": "P31"
   },
   "resultTags": {
     "by": "column",
     "column": "kind"
-  }
+  },
+  "includePlaceHistory": true
 }

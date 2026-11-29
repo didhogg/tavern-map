@@ -1753,7 +1753,7 @@
   font-size: 11.5px;
 }
 
-#tm-settings .tm-row input,
+#tm-settings .tm-row input:not([type="checkbox"]):not([type="radio"]),
 #tm-settings .tm-row select {
   width: 100%;
   min-height: 27px;
@@ -1766,7 +1766,7 @@
   font-size: 11.5px;
 }
 
-#tm-settings .tm-row input:hover,
+#tm-settings .tm-row input:not([type="checkbox"]):not([type="radio"]):hover,
 #tm-settings .tm-row select:hover {
   border-color: var(--tm-line-strong);
 }
@@ -6189,9 +6189,9 @@
   opacity: 1;
 }
 
-#tm-settings .tm-row input,
+#tm-settings .tm-row input:not([type="checkbox"]):not([type="radio"]),
 #tm-settings .tm-row select,
-#tm-settings input,
+#tm-settings input:not([type="checkbox"]):not([type="radio"]),
 #tm-settings select,
 #tm-settings textarea {
   border-color: rgba(0, 0, 0, 0.24);
@@ -6231,9 +6231,17 @@
   color: #111111 !important;
 }
 
-#tm-settings input[type="checkbox"] {
+#tm-settings input[type="checkbox"],
+#tm-settings input[type="radio"] {
+  flex: 0 0 auto;
+  inline-size: 1rem;
+  block-size: 1rem;
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
   accent-color: #5f3d08;
 }
+#tm-settings .tm-context-options label { white-space: normal; }
 
 /* 0.8.0 · itinerary along roads, range band handle, roads nearby */
 .tml-route-tools {
@@ -6954,6 +6962,7 @@ button.tm-saved-title:hover .tm-saved-name { color: var(--tm-brass-strong); }
 .tm-lookup-link { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-top: 6px; font-size: 12px; }
 .tm-lookup-link a { color: var(--tm-teal); }
 .tm-lookup select, .tm-lookup input:not([type=radio]):not([type=checkbox]) { max-width: 100%; }
+.tm-lookup select, .tm-lookup select option { color: var(--tm-text); background: var(--tm-bg-raised); }
 .tm-lookup-time input:not([type=radio]) { width: 6.5em; }
 .tm-lookup-sentence { margin: 8px 0 4px; line-height: 1.7; }
 .tm-lookup-var { padding: 0 4px; border: 0; border-bottom: 1px dashed var(--tm-teal); background: transparent; color: var(--tm-teal); font: inherit; cursor: pointer; }
@@ -7006,3 +7015,16 @@ button.tm-saved-title:hover .tm-saved-name { color: var(--tm-brass-strong); }
 .tm-lookup-rules { border: 1px solid var(--tm-line); margin: 6px 0; padding: 8px; }
 .tm-lookup-rules label { flex: 1 1 160px; min-width: 0; }
 .tm-lookup-rules textarea, .tm-lookup-rules input, .tm-lookup-rules select { box-sizing: border-box; width: 100%; }
+
+/* Retrieval detail rows inside the existing expanded result card. */
+.tm-lookup-card div.tm-lookup-list { padding-left: 0; max-height: none; }
+.tm-lookup-fact { padding: 5px 0; border-bottom: 1px solid var(--tm-line); }
+.tm-lookup-fact-line, .tm-lookup-reading { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; }
+.tm-lookup-fact-line label, .tm-lookup-reading label, .tm-lookup-actions label {
+  display: inline-flex; gap: 6px; align-items: center; overflow-wrap: anywhere;
+}
+.tm-lookup-fact-line input, .tm-lookup-reading input, .tm-lookup-actions input { flex: 0 0 auto; }
+.tm-lookup-reading { padding: 5px 0 0 1.2rem; }
+.tm-lookup-reading-text { flex-basis: 100%; max-height: 15em; overflow: auto; }
+.tm-lookup-reading p { flex-basis: 100%; white-space: pre-wrap; margin: 0 0 4px; }
+.tm-lookup-reading-text section { padding: 4px 0; }

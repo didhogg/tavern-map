@@ -316,7 +316,7 @@ const SETTINGS_HTML = `
     </div>
     <div class="inline-drawer-content">
       <label class="checkbox_label"><input type="checkbox" id="tm-set-enabled"> 启用 AI 注入（地图仍可查看）</label>
-      <div class="tm-row tm-row-stack">地图上下文（二选一，可都不选）
+      <div class="tm-row tm-row-stack">地图上下文（可多选）
         <div class="tm-context-options">
           <label><input type="checkbox" id="tm-set-real-context"> 现实地图上下文</label>
           <label><input type="checkbox" id="tm-set-layer-context"> 图层地图上下文</label>
@@ -789,14 +789,8 @@ export class MapUI {
         this.sync()
       })
     }
-    this.realContextEl.addEventListener('change', () => {
-      if (this.realContextEl.checked) this.layerContextEl.checked = false
-      this.readSettings()
-    })
-    this.layerContextEl.addEventListener('change', () => {
-      if (this.layerContextEl.checked) this.realContextEl.checked = false
-      this.readSettings()
-    })
+    this.realContextEl.addEventListener('change', () => this.readSettings())
+    this.layerContextEl.addEventListener('change', () => this.readSettings())
     const onLanguagesChanged = (): void => {
       const previous = [...this.settings.wikiLangs].sort().join(',')
       this.readSettings()
@@ -1269,11 +1263,14 @@ export class MapUI {
       },
       timeChanged: () => this.lookup?.timeChanged(),
       lookupDetail: (target) => this.lookup?.detail(target),
+      lookupPicks: () => this.lookup?.aiPicks() ?? [],
     })
     this.overlay.mount()
     void this.overlay.start()
     this.lookup = new LookupPanel({
-      langs: () => this.settings.wikiLangs,
+      langs: () => [...new Set([this.settings.wikiDisplayLang, ...this.settings.wikiLangs].filter((lang): lang is NonNullable<typeof lang> => !!lang))],
+      overlays: (area) => this.overlay?.lookupArea(area) ?? [],
+      overlaysRevision: () => this.overlay?.lookupRevision ?? 0,
       context: () => {
         const bounds = this.map?.getBounds()
         return {

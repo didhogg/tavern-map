@@ -10,9 +10,12 @@ import {
   cellText,
   lookupPick,
   lookupTime,
+  cleanLookupText,
+  lookupRowIdentity,
+  lookupRowLabel,
+  lookupRowLink,
   pointColumn,
   presetUsesTime,
-  rowProps,
   rowTitle,
   runPreset,
   sentenceParts,
@@ -20,9 +23,10 @@ import {
   type LookupContext,
   type LookupTimeChoice,
 } from './retrieval-run'
-import type { LookupArea, LookupAreaEntry, LookupPreset, LookupResult, LookupTarget } from './retrieval-types'
-import { RateLimitError, queryPause, wikidata, wikidataIdOf, reconcile, type AreaResult, type LinkResult } from './retrieval-wikidata'
+import type { LookupArea, LookupAreaEntry, LookupPick, LookupPreset, LookupResult, LookupRow, LookupTarget } from './retrieval-types'
+import { RateLimitError, queryPause, wikidata, wikidataIdOf, reconcile, wikipediaPageOf, type AreaResult, type LinkResult } from './retrieval-wikidata'
 import { parseRangeInputs, rangeInputs } from './overlay-dialogs'
+import { wikiPageFull } from './wiki'
 import { parseWktPoint } from './overlay-detect'
 
 export type LookupLayerDraft = {
@@ -37,6 +41,8 @@ export type LookupHost = {
   langs(): string[]
   /** View, position, radius and the overlay time-bar window (when a timed overlay is shown). */
   context(): Omit<LookupContext, 'langs' | 'time' | 'onWait'>
+  overlays?(area: LookupArea): LookupAreaEntry[]
+  overlaysRevision?(): number
   prefs(): OverlayPrefs
   savePrefs(patch: Partial<OverlayPrefs>): void
   /** Something sent to the AI changed. */
@@ -51,7 +57,13 @@ export type LookupHost = {
 }
 
 type Link = { state: 'linking' } | { state: 'done'; result?: LinkResult } | { state: 'error'; message: string }
+type RowArticle = { state: 'loading' } | { state: 'done'; url: string; text?: string; wiki?: { lang: string; title: string }; full?: boolean } | { state: 'error'; url: string }
+
 type Run = { state: 'running'; wait?: number } | { state: 'done'; result: LookupResult } | { state: 'error'; message: string; limited?: boolean }
+
+function articleParagraphs(text: string): string[] {
+  return text.split(/\n\s*\n/).flatMap((paragraph) => paragraph.trim().match(/[\s\S]{1,1500}/g) ?? [])
+}
 
 const viewKey = (view?: [number, number, number, number]) => (view ? view.map((value) => value.toFixed(3)).join(',') : '')
 
@@ -75,10 +87,13 @@ export class LookupPanel {
   private areaGeneration = 0
   private areaResult?: AreaResult
   private areaError?: string
+  private cachedOverlayArea?: { key: string; revision: number; entries: LookupAreaEntry[] }
   private areaLabels = new Map<string, string>()
   private areaSelected?: string
   private areaTag = ''
   private resultTag = ''
+  private openRow?: string
+  private articles = new Map<string, RowArticle>()
   private timeNotice = ''
   private detailKey?: string
   private candidates = new Map<string, LookupAreaEntry[]>()
@@ -124,6 +139,7 @@ export class LookupPanel {
     this.click = click
     this.selected = 0
     this.resultTag = ''
+    this.openRow = undefined
     this.runView = undefined
     this.manual = false
     this.render()
@@ -249,6 +265,7 @@ export class LookupPanel {
   }
 
   private areaTarget(entry: LookupAreaEntry): LookupTarget {
+    if (entry.target) return entry.target
     return { key: `area:${entry.id}`, source: 'base', layer: '附近数据', label: entry.label,
       lat: entry.lat, lng: entry.lng, props: entry.claims, wikidata: entry.id }
   }
@@ -264,7 +281,39 @@ export class LookupPanel {
   private matchingEntries(): LookupAreaEntry[] {
     const preset = this.preset()
     const time = lookupTime(preset, this.context())
-    return (this.areaResult?.entries ?? []).filter((entry) => matchAreaEntry(entry, preset, time))
+    const geography = this.geography()
+    const remote = new Map((this.areaResult?.entries ?? []).map((entry) => [entry.id, entry]))
+    const key = JSON.stringify(geography)
+    const revision = this.host.overlaysRevision?.() ?? 0
+    if (!this.cachedOverlayArea || this.cachedOverlayArea.key !== key || this.cachedOverlayArea.revision !== revision) {
+      this.cachedOverlayArea = { key, revision, entries: geography ? this.host.overlays?.(geography) ?? [] : [] }
+    }
+    const local = this.cachedOverlayArea.entries
+    const siteKey = (link?: string) => {
+      const page = wikipediaPageOf(link)
+      return page ? `${page.lang}:${page.title.replaceAll('_', ' ').trim()}` : undefined
+    }
+    const idsByPage = new Map([...remote.values()].flatMap((entry) => {
+      const page = siteKey(entry.wikipedia)
+      return page ? [[page, entry.id] as const] : []
+    }))
+    const localById = new Map<string, LookupAreaEntry>()
+    for (const entry of local) {
+      if (time && entry.span && !matchAreaEntry(entry, { ...preset, area: undefined }, time)) continue
+      const page = siteKey(entry.target?.wikipedia)
+      const id = entry.target?.wikidata ?? (page ? idsByPage.get(page) : undefined)
+      const matching = id ? remote.get(id) : undefined
+      const key = id ?? entry.id
+      const prior = localById.get(key)
+      if (prior && (time === null || matchAreaEntry(prior, preset, time))) continue
+      const claims = matching ? { ...matching.claims, P31: matching.claims.P31 ?? entry.claims.P31 } : entry.claims
+      const target = entry.target && id ? { ...entry.target, wikidata: id } : entry.target
+      const combined = { ...entry, target, claims, ...(matching?.description ? { description: matching.description } : {}) }
+      if (!matchAreaEntry(combined, preset, time)) continue
+      if (id) remote.delete(id)
+      localById.set(key, combined)
+    }
+    return [...localById.values(), ...[...remote.values()].filter((entry) => matchAreaEntry(entry, preset, time))].sort((a, b) => a.dist - b.dist)
   }
 
   private visibleEntries(): LookupAreaEntry[] {
@@ -286,7 +335,7 @@ export class LookupPanel {
     const tag = (key: string, name: string, count: number) =>
       `<button type="button" class="tm-mini-btn" aria-pressed="${key === this.areaTag}" data-lookup-area-tag="${esc(key)}">${esc(name)} ${count}</button>`
     const at = this.host.context()
-    const status = this.areaError || (!this.geography() ? '先放置“我”，或选择当前视野。' : !this.areaResult
+    const status = this.areaError && entries.length ? `${this.areaError} · 已显示 ${entries.length} 条叠加层资料` : this.areaError || (!this.geography() ? '先放置“我”，或选择当前视野。' : !this.areaResult
       ? '正在检索范围内的 Wikidata 条目…' : entries.length ? `显示 ${entries.length} / ${matching.length} 条` : '这个范围和预设下没有匹配的数据。')
     return `<section class="tm-lookup-here">
       <div class="tm-ov-row"><label>范围 <select data-lookup-scope>
@@ -309,7 +358,7 @@ export class LookupPanel {
       const active = entry.id === this.areaSelected
       const type = (entry.claims.P31 ?? []).map((value) => this.label(value))
       const time = areaEntryTime(entry)
-      return `<div class="tm-lookup-area-entry"><button type="button" class="tm-lookup-area-row" data-lookup-entry="${entry.id}" aria-expanded="${active}">
+      return `<div class="tm-lookup-area-entry"><button type="button" class="tm-lookup-area-row" data-lookup-entry="${esc(entry.id)}" aria-expanded="${active}">
         <strong>◆ ${esc(entry.label)}</strong><span>${esc([type.join('、') || entry.description, time && Number.isFinite(time.start) ? `起于 ${Math.floor(time.start)}` : '', formatDistance(entry.dist)].filter(Boolean).join(' · '))} · 资料 ${Object.keys(entry.claims).length} 项</span></button>
         ${active ? card : ''}</div>`
     }).join('')
@@ -319,11 +368,28 @@ export class LookupPanel {
     const key = 'area:selection'
     const existing = this.host.prefs().lookupPicks
     const others = existing.filter((item) => item.key !== key)
-    const lines = this.visibleEntries().map((entry) => areaEntryLine(entry, (entry.claims.P31 ?? []).map((value) => this.label(value))))
     const preset = this.preset()
+    const time = lookupTime(preset, this.context())
+    const entries = this.visibleEntries()
+    const read = new Map<string, string[]>()
+    const window = JSON.stringify(time)
+    for (const run of this.runs.values()) {
+      if (run.state !== 'done' || run.result.presetId !== preset.id || JSON.stringify(run.result.time) !== window) continue
+      read.set(run.result.target.key, lookupPick(preset, run.result).lines)
+    }
+    const lines = entries.flatMap((entry) => {
+      const collected = read.get(this.areaTarget(entry).key)
+      if (collected?.length) return collected
+      if (preset.includePlaceHistory) {
+        const localText = entry.rows?.map(lookupRowLabel).filter(Boolean) ?? []
+        const at = areaEntryTime(entry)
+        return localText.length ? localText : at ? [`${entry.label} · ${yearText(at)}`] : []
+      }
+      return [cleanLookupText([areaEntryLine(entry, (entry.claims.P31 ?? []).map((value) => this.label(value))), entry.description].filter(Boolean).join('。'))]
+    }).filter(Boolean)
     const title = this.scope === 'circle' ? `我周围 ${formatDistance(this.host.context().radiusM)}` : '当前视野'
-    const next = checked && lines.length ? [...others, { key, preset: preset.name, target: title + (this.areaTag ? ` · ${this.label(this.areaTag)}` : ''),
-      time: yearText(lookupTime(preset, this.context())), lines }] : others
+    const next = checked ? [...others, { key, preset: preset.name, target: title + (this.areaTag ? ` · ${this.label(this.areaTag)}` : ''),
+      time: yearText(time), window, fromArea: true, lines: [...new Set(lines)] }] : others
     if (JSON.stringify(existing) === JSON.stringify(next)) return
     this.host.savePrefs({ lookupPicks: next })
     this.host.changed()
@@ -332,12 +398,12 @@ export class LookupPanel {
   private checkTimeLayer(): void {
     const time = this.time
     if (time.mode === 'layer' && !this.host.context().timeLayers?.some((layer) => layer.id === time.id)) {
-      this.time = { mode: 'none' }
-      this.timeNotice = '所选叠加层已隐藏或移除，已改为不限。'
+      this.timeNotice = '所选叠加层已隐藏或移除，保留原时段。'
     }
   }
 
   timeChanged(): void {
+    this.host.changed()
     if (!this.active) return
     this.checkTimeLayer()
     if (this.timeTimer !== undefined) window.clearTimeout(this.timeTimer)
@@ -351,8 +417,7 @@ export class LookupPanel {
 
   private context(): LookupContext {
     const context = this.host.context()
-    const time = this.time.mode === 'preset' && !context.timeline ? { mode: 'none' as const } : this.time
-    return { ...context, view: this.usesView() ? this.runView ?? context.view : context.view, langs: this.host.langs(), time }
+    return { ...context, view: this.usesView() ? this.runView ?? context.view : context.view, langs: this.host.langs(), time: this.time }
   }
 
   private usesView(preset = this.preset()): boolean {
@@ -360,9 +425,9 @@ export class LookupPanel {
   }
 
   private runKey(preset: LookupPreset, target: LookupTarget | undefined, entityId: string | undefined): string {
-    const time = presetUsesTime(preset) ? yearText(lookupTime(preset, this.context())) : ''
+    const time = JSON.stringify(lookupTime(preset, this.context()))
     const view = this.usesView(preset) ? viewKey(this.context().view) : ''
-    return [preset.id, entityId ?? target?.key ?? 'area', time, view, this.host.langs().join(',')].join('|')
+    return [preset.id, entityId ?? target?.key ?? 'area', time, view, this.host.context().radiusM, this.host.langs().join(',')].join('|')
   }
 
   /** Start whatever the visible state needs: linking, then the preset run. */
@@ -379,7 +444,7 @@ export class LookupPanel {
       if (!link) { void this.link(target); return }
       if (link.state !== 'done') return
       entityId = link.result?.id
-      if (!entityId && preset.appliesTo === 'entity') return
+      if (!entityId && preset.appliesTo === 'entity' && !target.localRows?.length) return
     }
     const key = this.runKey(preset, target, entityId)
     if (this.runs.has(key)) return
@@ -392,7 +457,7 @@ export class LookupPanel {
     try {
       const result = await wikidata.link(target, this.host.langs())
       this.links.set(target.key, { state: 'done', result })
-      if (!result && this.detailKey && this.active && !this.areaMode) {
+      if (!result && !target.localRows?.length && this.detailKey && this.active && !this.areaMode) {
         const position = this.host.context().position
         if (position) void wikidata.area({ kind: 'circle', ...position, radiusM: this.host.context().radiusM }, this.host.langs())
           .then(({ entries }) => {
@@ -419,6 +484,7 @@ export class LookupPanel {
       this.runs.set(key, { state: 'error', message: error instanceof Error ? error.message : String(error), limited: error instanceof RateLimitError })
     }
     this.render()
+    this.host.changed()
   }
 
   private currentRun(): { key: string; run?: Run; entityId?: string } {
@@ -438,7 +504,7 @@ export class LookupPanel {
    */
   render(): void {
     const active = document.activeElement
-    const kept = active instanceof HTMLInputElement && this.element.contains(active)
+    const kept = active instanceof HTMLInputElement && ['text', 'search'].includes(active.type) && this.element.contains(active)
       ? { name: active.getAttributeNames().find((name) => name.startsWith('data-lookup-')), value: active.value, start: active.selectionStart, end: active.selectionEnd }
       : undefined
     this.draw()
@@ -458,7 +524,7 @@ export class LookupPanel {
     const visible = this.active && this.areaMode ? this.visibleEntries() : []
     if (this.active && this.areaMode) {
       this.host.showArea(visible, this.areaSelected)
-      if (this.areaResult && this.host.prefs().lookupPicks.some((pick) => pick.key === 'area:selection')) this.syncAreaPick(true)
+      if ((this.areaResult || this.areaError || visible.length) && this.host.prefs().lookupPicks.some((pick) => pick.key === 'area:selection')) this.syncAreaPick(true)
     }
     const card = (item = target) => `<div class="tm-lookup-entry-card">
       ${item ? `<div class="tm-lookup-link">${this.linkText(linkFor(item))}
@@ -518,19 +584,16 @@ export class LookupPanel {
   }
 
   private timeHtml(preset: LookupPreset): string {
-    if (preset.time.follow === 'fixed') {
-      const fixed = preset.time.fixed
-      return fixed || presetUsesTime(preset) ? `<p class="tm-ov-muted">预设固定时间 · ${esc(yearText(fixed ?? null))}</p>` : ''
-    }
     const { timeline, timeLayers } = this.host.context()
     const editing = this.time.mode === 'custom' || this.timeEditing
     const selected = editing ? 'custom' : this.time.mode === 'layer' ? `layer:${this.time.id}` :
-      this.time.mode === 'preset' && !timeline ? 'none' : this.time.mode
+      this.time.mode
     const option = (value: string, label: string) => `<option value="${esc(value)}"${selected === value ? ' selected' : ''}>${esc(label)}</option>`
     const shown = this.time.mode === 'custom' ? this.time.span : lookupTime(preset, this.context())
     const fields = shown ? rangeInputs(shown) : ['', '']
     return `<div class="tm-ov-row tm-lookup-time"><label>时间 <select data-lookup-time>
-      ${timeline ? option('preset', `时间轴当前格 · ${yearText(timeline)}`) : ''}
+      ${option('preset', `跟随时间轴 · ${yearText(timeline ?? lookupTime(preset, this.context()))}`)}
+      ${this.time.mode === 'layer' && !timeLayers?.some((layer) => layer.id === (this.time.mode === 'layer' ? this.time.id : '')) ? option(`layer:${this.time.id}`, `已保存的叠加层时段 · ${yearText(this.time.span ?? null)}`) : ''}
       ${(timeLayers ?? []).map((layer) => option(`layer:${layer.id}`, `${layer.name} · ${yearText(layer.span)}`)).join('')}
       ${option('none', '不限')}${option('custom', '自己填…')}</select></label>${this.timeNotice ? `<span role="status">${esc(this.timeNotice)}</span>` : ''}</div>
       ${editing ? `<div class="tm-ov-row tm-lookup-time"><input data-lookup-from value="${esc(fields[0])}" aria-label="起始时间" placeholder="起，如 618"> – <input data-lookup-to value="${esc(fields[1])}" aria-label="结束时间" placeholder="止，如 907">
@@ -540,7 +603,7 @@ export class LookupPanel {
   private resultHtml(preset: LookupPreset, target: LookupTarget | undefined, link: Link | undefined, run: Run | undefined): string {
     if (!target && preset.appliesTo !== 'area') return ''
     if (!this.active) return '<p class="tm-ov-muted">打开这个标签时才联网查询。</p>'
-    if (preset.appliesTo === 'entity' && link?.state === 'done' && !link.result) {
+    if (preset.appliesTo === 'entity' && link?.state === 'done' && !link.result && !target?.localRows?.length) {
       return '<p class="tm-ov-warn">没认出是哪个 Wikidata 条目。点“手动指定”输入名字或 Q 编号，或换成“打开网址”预设。</p>'
     }
     if (link?.state === 'error') return '<button type="button" class="tm-mini-btn" data-lookup-link-retry>重试识别</button>'
@@ -553,20 +616,20 @@ export class LookupPanel {
       return `<p class="tm-ov-warn">${esc(run.message)}</p><button type="button" class="tm-mini-btn" data-lookup-retry>重试</button>`
     }
     const result = run.result
-    const picked = this.host.prefs().lookupPicks.some((pick) => pick.key === lookupPick(preset, result).key)
     const tags = lookupResultTags(result, preset)
-    const filtered = this.resultTag && tags.includes(this.resultTag)
-      ? { ...result, rows: result.rows.filter((row) => resultTags(row, preset).includes(this.resultTag)) } : result
-    const blocks = preset.blocks.map((block) => this.blockHtml(block, filtered)).join('')
+    const filtered = this.filteredResult(preset, result)
+    const picked = this.host.prefs().lookupPicks.some((pick) => pick.key === this.cardPick(preset, result).key)
+    const blocks = preset.blocks.map((block) => this.blockHtml(block, filtered, result.rows, preset)).join('')
     const point = pointColumn(result)
     const entity = result.entity
     return `
       <div class="tm-lookup-card">
         <header class="tm-lookup-card-head"><strong>${esc(entity?.label ?? result.target.label)}</strong>
-          ${entity ? `<span class="tm-ov-muted">${esc(entity.id)}${entity.description ? ` · ${esc(entity.description)}` : ''}</span>` : ''}
-          ${presetUsesTime(preset) ? `<span class="tm-ov-muted">时间：${esc(yearText(result.time))}</span>` : ''}</header>
+          ${entity ? `<span class="tm-ov-muted">${esc(entity.id)}${entity.description && !result.time ? ` · ${esc(entity.description)}` : ''}</span>` : ''}
+          ${result.time || presetUsesTime(preset) ? `<span class="tm-ov-muted">时间：${esc(yearText(result.time))}</span>` : ''}</header>
         ${tags.length ? `<div class="tm-lookup-tags">${['', ...tags].map((tag) =>
           `<button type="button" class="tm-mini-btn" data-lookup-result-tag="${esc(tag)}" aria-pressed="${this.resultTag === tag}">${esc(tag || '全部')}</button>`).join('')}</div>` : ''}
+        ${result.warning ? `<p class="tm-ov-warn">${esc(result.warning)} <button type="button" class="tm-mini-btn" data-lookup-retry>重试</button></p>` : ''}
         ${blocks}
         ${result.links ? `<ul class="tm-lookup-links">${result.links.map((item) =>
           `<li><a href="${esc(item.url)}" target="_blank" rel="noreferrer">${esc(item.label)}</a></li>`).join('') || '<li class="tm-ov-muted">没有能打开的网址（缺名字或编号）</li>'}</ul>` : ''}
@@ -582,34 +645,23 @@ export class LookupPanel {
       </div>`
   }
 
-  private blockHtml(block: LookupPreset['blocks'][number], result: LookupResult): string {
+  private blockHtml(block: LookupPreset['blocks'][number], result: LookupResult, allRows: LookupRow[], preset: LookupPreset): string {
     const title = LOOKUP_BLOCKS.find((item) => item.id === block)?.label ?? block
     if (block === 'summary') {
       return result.summary ? `<div class="tm-lookup-block"><div class="tm-lookup-title">${title}</div><p class="tm-lookup-summary">${esc(result.summary.slice(0, 600))}${result.summary.length > 600 ? '…' : ''}</p></div>` : ''
     }
     if (!result.rows.length) return ''
-    if (block === 'facts') {
-      const groups = new Map<string, string[]>()
+    if (block === 'facts' || block === 'list') {
+      const groups = new Map<string, LookupRow[]>()
       for (const row of result.rows) {
-        const props = rowProps(row)
-        const name = props.propLabel || props.kind || props.prop || '属性'
-        // Rows that are a date themselves (建立 / 废止) show the date as their value.
-        const main = props.valueLabel || props.value
-        const value = main ? [main, props.when ? `（${props.when}）` : ''].join('') : props.when ?? ''
-        if (!value) continue
-        groups.set(name, [...(groups.get(name) ?? []), value])
+        const group = preset.includePlaceHistory ? row.kind || '其他' : ''
+        const groupRows = groups.get(group) ?? []
+        groupRows.push(row)
+        groups.set(group, groupRows)
       }
-      return `<div class="tm-lookup-block"><div class="tm-lookup-title">${title}</div><table class="tm-ov-fields">${[...groups].map(([name, values]) =>
-        `<tr><th>${esc(name)}</th><td>${values.map(esc).join('<br>')}</td></tr>`).join('')}</table></div>`
-    }
-    if (block === 'list') {
-      const point = pointColumn(result)
-      return `<div class="tm-lookup-block"><div class="tm-lookup-title">${title} · ${result.rows.length} 条</div><ol class="tm-lookup-list">${result.rows.slice(0, 200).map((row, index) => {
-        const props = rowProps(row)
-        const extra = [props.when, ...Object.entries(props).filter(([key]) => key.endsWith('Description')).map(([, value]) => value)].filter(Boolean).join(' · ')
-        const at = point ? parseWktPoint(row[point]) : null
-        return `<li><span>${esc(rowTitle(row, result.columns))}</span>${extra ? `<span class="tm-ov-muted"> ${esc(extra)}</span>` : ''}${at ? ` <button type="button" class="tm-mini-btn" data-lookup-fly="${esc(row[point!] ?? String(index))}">定位</button>` : ''}</li>`
-      }).join('')}</ol></div>`
+      const renderRow = (row: LookupRow) => this.rowHtml(preset, result, row, allRows.indexOf(row), block === 'facts')
+      return `<div class="tm-lookup-block">${[...groups].map(([group, rows]) =>
+        `<div class="tm-lookup-title">${esc(group || title)}</div><div class="tm-lookup-list">${rows.slice(0, 200).map(renderRow).join('')}</div>`).join('')}</div>`
     }
     const counts = new Map<string, number>()
     for (const row of result.rows) {
@@ -617,6 +669,86 @@ export class LookupPanel {
       counts.set(key, (counts.get(key) ?? 0) + 1)
     }
     return `<div class="tm-lookup-block"><div class="tm-lookup-title">${title}</div><p>${[...counts].map(([key, count]) => `${esc(key)} ${count}`).join(' · ')}（共 ${result.rows.length} 条）</p></div>`
+  }
+
+  private filteredResult(preset: LookupPreset, result: LookupResult): LookupResult {
+    return this.resultTag && lookupResultTags(result, preset).includes(this.resultTag)
+      ? { ...result, summary: undefined, rows: result.rows.filter((row) => resultTags(row, preset).includes(this.resultTag)) }
+      : result
+  }
+
+  private cardPick(preset: LookupPreset, result: LookupResult): LookupPick {
+    const pick = lookupPick(preset, this.filteredResult(preset, result))
+    return { ...pick, key: `${pick.key}|tag:${this.resultTag}` }
+  }
+
+  private rowHtml(preset: LookupPreset, result: LookupResult, row: LookupRow, index: number, facts: boolean): string {
+    const key = lookupRowIdentity(result, row)
+    const itemKey = lookupPick(preset, result).key + '|row:' + key
+    const picks = this.host.prefs().lookupPicks
+    const checked = (suffix = '') => picks.some((pick) => pick.key === itemKey + suffix) ? ' checked' : ''
+    const link = lookupRowLink(row)
+    const opened = !!link && this.openRow === key
+    const reading = opened ? this.articles.get(key) : undefined
+    const paragraphs = reading?.state === 'done' && reading.text ? articleParagraphs(reading.text) : []
+    const point = pointColumn(result)
+    const wkt = point && parseWktPoint(row[point]) ? row[point] : ''
+    const label = facts ? lookupRowLabel(row) : [rowTitle(row, result.columns), row.when].filter(Boolean).join(' · ')
+    return `<div class="tm-lookup-fact">
+      <div class="tm-lookup-fact-line">
+        <label><input type="checkbox" data-lookup-row-pick="${index}"${checked()} aria-label="给 AI：${esc(label)}"> <span>${esc(label)}</span></label>
+        ${link ? `<button type="button" class="tm-mini-btn" data-lookup-row-open="${index}" aria-expanded="${opened}">${opened ? '收起' : '查看资料'}</button>` : ''}
+        ${wkt ? `<button type="button" class="tm-mini-btn" data-lookup-fly="${esc(wkt)}">定位</button>` : ''}
+      </div>
+      ${opened ? `<div class="tm-lookup-reading">
+        ${reading?.state === 'loading' ? '<p role="status">正在读取资料…</p>' : ''}
+        ${reading?.state === 'error' ? '<p class="tm-ov-warn">暂时读不到正文，可打开原网页。</p>' : ''}
+        ${paragraphs.length ? `<div class="tm-lookup-reading-text">${paragraphs.map((part, paragraph) => `<section>
+          <p>${esc(part)}</p><label><input type="checkbox" data-lookup-row-text="${index}" data-lookup-paragraph="${paragraph}"${checked('|text:' + paragraph)}> 给 AI 这段文字</label>
+        </section>`).join('')}</div>` : ''}
+        ${link.source && link.source !== link.url ? `<a href="${esc(link.source)}" target="_blank" rel="noreferrer">查看来源</a>` : ''}
+        <a href="${esc(reading && 'url' in reading ? reading.url : link.url)}" target="_blank" rel="noreferrer">打开原网页</a>
+        ${reading?.state === 'done' && reading.wiki && !reading.full ? `<button type="button" class="tm-mini-btn" data-lookup-row-more="${index}">读更多</button>` : ''}
+      </div>` : ''}
+    </div>`
+  }
+
+  private async openRowArticle(result: LookupResult, row: LookupRow, more: boolean): Promise<void> {
+    const link = lookupRowLink(row)
+    if (!link) return
+    const key = lookupRowIdentity(result, row)
+    const current = this.articles.get(key)
+    if (!more) this.openRow = this.openRow === key ? undefined : key
+    this.render()
+    if (this.openRow !== key || (!more && current)) return
+    this.articles.set(key, { state: 'loading' })
+    this.render()
+    try {
+      const langs = this.host.langs()
+      const entity = link.wiki ? { id: link.id ?? '', wiki: link.wiki } : link.id ? await wikidata.entity(link.id, langs) : undefined
+      const article = entity?.wiki
+      const text = article ? (more ? await wikiPageFull(article.lang, article.title) : await wikidata.text(entity))?.trim().slice(0, more ? 14000 : 1300) : undefined
+      const url = article ? `https://${article.lang}.wikipedia.org/wiki/${encodeURIComponent(article.title.replace(/ /g, '_'))}` : link.url
+      this.articles.set(key, { state: 'done', text, url, wiki: article, full: more })
+    } catch {
+      if (more && current?.state === 'done') this.articles.set(key, current)
+      else this.articles.set(key, { state: 'error', url: link.url })
+    }
+    this.render()
+  }
+
+  private saveLookupPick(pick: LookupPick, checked: boolean): void {
+    const others = this.host.prefs().lookupPicks.filter((item) => item.key !== pick.key)
+    this.host.savePrefs({ lookupPicks: checked && pick.lines.length ? [...others, pick] : others })
+    this.host.changed()
+  }
+
+  aiPicks(): LookupPick[] {
+    const window = JSON.stringify(lookupTime(this.preset(), this.context()))
+    const picks = this.host.prefs().lookupPicks.filter((pick) => pick.window === window || !pick.window && window === 'null' && !pick.time)
+    if (!this.areaMode) return picks
+    const shown = new Set(this.visibleEntries().map((entry) => entry.target?.wikidata ?? entry.target?.key ?? entry.id))
+    return picks.filter((pick) => !pick.fromArea || pick.key === 'area:selection' && shown.size > 0 || (pick.targetId && shown.has(pick.targetId)))
   }
 
   // ── events ─────────────────────────────────────────────────────────────────
@@ -646,7 +778,11 @@ export class LookupPanel {
         return
       }
       this.timeEditing = false
-      this.time = choice.startsWith('layer:') ? { mode: 'layer', id: choice.slice(6) } : { mode: choice === 'preset' ? 'preset' : 'none' }
+      if (choice.startsWith('layer:')) {
+        const layer = this.host.context().timeLayers?.find((item) => item.id === choice.slice(6))
+        if (layer) this.time = { mode: 'layer', id: layer.id, span: layer.span }
+      } else this.time = { mode: choice === 'preset' ? 'preset' : 'none' }
+      this.host.changed()
       this.render()
       this.ensure()
     }
@@ -656,6 +792,7 @@ export class LookupPanel {
     this.host.savePrefs({ lookupPreset: id })
     this.areaTag = ''
     this.resultTag = ''
+    this.openRow = undefined
     this.runView = undefined
     this.refreshAreaLabels()
     this.render()
@@ -677,6 +814,7 @@ export class LookupPanel {
     const span: OverlayTimeSpan | undefined = parseRangeInputs(from || to, to || from)
     if (!span) { this.host.toast('时间写法看不懂，例如 618 和 907，或 1900-01 和 1950-12'); return }
     this.time = { mode: 'custom', span }
+    this.host.changed()
     this.timeEditing = false
     this.render()
     this.ensure()
@@ -699,6 +837,7 @@ export class LookupPanel {
     const target: LookupTarget = { key: `manual:${text}`, source: 'base', layer: '手动指定', label: text, lat: at.lat, lng: at.lng, props: {}, approximate: true }
     this.areaSelected = undefined
     this.resultTag = ''
+    this.openRow = undefined
     this.targets = [target]
     this.runView = undefined
     this.selected = 0
@@ -725,7 +864,7 @@ export class LookupPanel {
     const areaTag = element.closest<HTMLElement>('[data-lookup-area-tag]')?.dataset.lookupAreaTag
     if (areaTag !== undefined) { this.changeAreaTag(areaTag); return }
     const resultTag = element.closest<HTMLElement>('[data-lookup-result-tag]')?.dataset.lookupResultTag
-    if (resultTag !== undefined) { this.resultTag = resultTag; this.render(); return }
+    if (resultTag !== undefined) { this.resultTag = resultTag; this.render(); this.host.changed(); return }
     const entry = element.closest<HTMLElement>('[data-lookup-entry]')?.dataset.lookupEntry
     if (entry) {
       if (entry === this.areaSelected) {
@@ -772,12 +911,26 @@ export class LookupPanel {
     const { run } = this.currentRun()
     if (run?.state !== 'done') return
     const result = run.result
+    const rowControl = element.closest<HTMLElement>('[data-lookup-row-open], [data-lookup-row-more], [data-lookup-row-pick], [data-lookup-row-text]')
+    if (rowControl) {
+      const row = result.rows[Number(rowControl.dataset.lookupRowOpen ?? rowControl.dataset.lookupRowMore ?? rowControl.dataset.lookupRowPick ?? rowControl.dataset.lookupRowText)]
+      if (!row) return
+      if (rowControl instanceof HTMLButtonElement) { await this.openRowArticle(result, row, rowControl.hasAttribute('data-lookup-row-more')); return }
+      if (rowControl instanceof HTMLInputElement) {
+        const word = rowControl.hasAttribute('data-lookup-row-text')
+        const key = lookupRowIdentity(result, row)
+        const reading = this.articles.get(key)
+        const paragraph = Number(rowControl.dataset.lookupParagraph ?? 0)
+        const text = word && reading?.state === 'done' ? articleParagraphs(reading.text ?? '')[paragraph] : lookupRowLabel(row)
+        const base = lookupPick(this.preset(), result)
+        const content = cleanLookupText(text ?? '')
+        this.saveLookupPick({ ...base, fromArea: this.areaMode, key: base.key + '|row:' + key + (word ? '|text:' + paragraph : ''), lines: content ? [content] : [] }, rowControl.checked)
+      }
+      return
+    }
     if (element.closest('[data-lookup-pick]')) {
       const box = element.closest('[data-lookup-pick]') as HTMLInputElement
-      const pick = lookupPick(this.preset(), result)
-      const others = this.host.prefs().lookupPicks.filter((item) => item.key !== pick.key)
-      this.host.savePrefs({ lookupPicks: box.checked ? [...others, pick] : others })
-      this.host.changed()
+      this.saveLookupPick({ ...this.cardPick(this.preset(), result), fromArea: this.areaMode }, box.checked)
       return
     }
     if (element.closest('[data-lookup-target-fly]')) {

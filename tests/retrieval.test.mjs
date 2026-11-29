@@ -41,8 +41,8 @@ function serve(routes) {
   return calls
 }
 
-test('built-in presets: four presets, every query variable has a BIND line and a value source', () => {
-  assert.deepEqual(presets.BUILTIN_PRESETS.map((preset) => preset.kind), ['entity', 'sparql', 'sparql', 'links'])
+test('built-in presets: core presets and tourism, every query variable has a BIND line and a value source', () => {
+  assert.deepEqual(presets.BUILTIN_PRESETS.map((preset) => preset.kind), ['entity', 'sparql', 'entity', 'sparql', 'links'])
   assert.ok(presets.BUILTIN_PRESETS.every((preset) => preset.builtin))
   for (const preset of presets.BUILTIN_PRESETS.filter((item) => item.kind === 'sparql')) {
     // Every variable with a value source has a BIND line to rewrite (other BINDs are query logic).
@@ -59,15 +59,14 @@ test('built-in presets: four presets, every query variable has a BIND line and a
 test('binding swaps only the BIND expressions (every occurrence) and fills the label languages', () => {
   const history = builtin('builtin-history')
   const query = run.presetQuery(history, { '?item': 'wd:Q5826', '?from': '618', '?to': '907' }, ['zh', 'en'])
-  // Every BIND line of a variable is rewritten (the query has one per named subquery).
+  // Every BIND for a configured variable is rewritten.
   const count = (text, pattern) => (text.match(pattern) ?? []).length
   const itemLines = count(history.query, /AS \?item\)/g)
-  assert.ok(itemLines >= 2)
+  assert.ok(itemLines >= 1)
   assert.equal(count(query, /BIND\(wd:Q5826 AS \?item\)/g), itemLines)
   assert.ok(!query.includes('wd:Q1151087'))
   assert.equal(count(query, /BIND\(618 AS \?from\)/g), count(history.query, /AS \?from\)/g))
   assert.equal(count(query, /BIND\(907 AS \?to\)/g), count(history.query, /AS \?to\)/g))
-  assert.ok(query.includes('BIND(1 AS ?radius)'), 'a variable without a value keeps the stored example')
   assert.ok(query.includes('wikibase:language "zh,en,mul"'), 'reader languages first, no duplicates')
   assert.ok(!query.includes('[AUTO_LANGUAGE]'))
   // A point literal (with parentheses inside quotes) binds as well.
@@ -87,7 +86,7 @@ test('preset files: round trip, zip of many, clear errors, imported ids never re
   assert.throws(() => presets.parsePreset({ tavernMapLookupPreset: 1, name: 'x', kind: 'entity', properties: [] }), /没有列出属性/)
   const zip = await presets.presetsZip(presets.BUILTIN_PRESETS)
   const read = await presets.readPresetFiles(zip, 'all.zip')
-  assert.equal(read.presets.length, 4)
+  assert.equal(read.presets.length, presets.BUILTIN_PRESETS.length)
   assert.deepEqual(read.errors, [])
   const imported = presets.importedPreset(read.presets[1], presets.BUILTIN_PRESETS)
   assert.notEqual(imported.id, history.id, 'a clashing id gets a new one')
@@ -95,7 +94,7 @@ test('preset files: round trip, zip of many, clear errors, imported ids never re
   const merged = presets.mergePresets([{ ...history, name: '改过的历史' }, { ...imported }])
   assert.equal(merged.find((preset) => preset.id === history.id).name, '改过的历史')
   assert.equal(merged.find((preset) => preset.id === history.id).builtin, true, 'an edited built-in stays a built-in')
-  assert.equal(merged.length, 5)
+  assert.equal(merged.length, presets.BUILTIN_PRESETS.length + 1)
 })
 
 test('editing the sentence rewrites the #TEMPLATE line and keeps its variables', () => {
@@ -113,11 +112,11 @@ test('time: follow the time bar, else the preset fallback; fixed; the tab can sw
   assert.deepEqual(run.lookupTime(history, { timeline: window }), window)
   assert.equal(run.lookupTime(history, {}), null, 'no time bar and fallback "不限"')
   assert.deepEqual(run.lookupTime({ ...history, time: { follow: 'timeline', fallback: { start: 618, end: 908 } } }, {}), { start: 618, end: 908 })
-  assert.deepEqual(run.lookupTime({ ...history, time: { follow: 'fixed', fixed: { start: 1900, end: 1950 } } }, { timeline: window }), { start: 1900, end: 1950 })
+  assert.deepEqual(run.lookupTime({ ...history, time: { follow: 'fixed', fixed: { start: 1900, end: 1950 } } }, { timeline: window }), window)
   assert.equal(run.lookupTime(history, { timeline: window, time: { mode: 'none' } }), null)
   assert.deepEqual(run.lookupTime(history, { timeline: window, time: { mode: 'custom', span: { start: 1, end: 2 } } }), { start: 1, end: 2 })
   const values = run.variableValues(history, undefined, 'Q5826', { langs: ['zh'], radiusM: 250 }, window)
-  assert.deepEqual(values, { '?item': 'wd:Q5826', '?from': '725', '?to': '733', '?radius': '0.25' })
+  assert.deepEqual(values, { '?item': 'wd:Q5826', '?from': '725', '?to': '733' })
   assert.deepEqual(run.variableValues(history, undefined, 'Q5826', { langs: ['zh'], radiusM: 250 }, null)['?from'], '-10000')
   assert.equal(run.yearText({ start: 725, end: 734 }), '725–733')
   assert.equal(run.yearText({ start: -220, end: -219 }), '前221 年')
@@ -259,7 +258,7 @@ test('range presets filter dates and group each item by all of its matching type
   const hall = { id: 'Q1', label: '大殿', lat: 0, lng: 0, dist: 60, claims: { P31: ['Q2', 'Q3', 'Q2'], P571: ['1420'], P576: ['1900'] } }
   const event = { ...hall, claims: { P585: ['2013-01-20'] } }
   assert.deepEqual(areaTags(hall), ['Q2', 'Q3'])
-  assert.deepEqual(areaTags(hall, history.listTags), ['1400年代'])
+  assert.deepEqual(areaTags(hall, history.listTags), ['Q2', 'Q3'])
   assert.deepEqual(areaEntryTime(hall), { start: 1420, end: 1901 })
   assert.ok(matchAreaEntry(hall, history, { start: 1450, end: 1451 }))
   assert.ok(!matchAreaEntry(hall, history, { start: 1901, end: 1902 }))
@@ -273,15 +272,17 @@ test('range presets filter dates and group each item by all of its matching type
   assert.deepEqual(resultTags({ prop: 'P625' }, builtin('builtin-general')), ['位置'])
 })
 
-test('lookup can use one visible layer’s whole interval; fixed presets keep their own time', () => {
+test('the shared time selection takes precedence over a preset’s fallback', () => {
   const history = builtin('builtin-history')
   const timeLayers = [{ id: 'tang', name: '唐长安城', span: { start: 618, end: 908 } }]
   const time = { mode: 'layer', id: 'tang' }
   assert.deepEqual(run.lookupTime(history, { time, timeLayers }), timeLayers[0].span)
   assert.equal(run.lookupTime(history, { time, timeLayers: [] }), null)
   const fixed = { ...history, time: { follow: 'fixed', fixed: { start: 1500, end: 1501 } } }
-  assert.deepEqual(run.lookupTime(fixed, { time, timeLayers }), fixed.time.fixed)
-  assert.deepEqual(run.lookupTime(fixed, { time: { mode: 'none' } }), fixed.time.fixed)
+  assert.deepEqual(run.lookupTime(fixed, { time, timeLayers }), timeLayers[0].span)
+  assert.equal(run.lookupTime(fixed, { time: { mode: 'none' } }), null)
+  assert.deepEqual(run.lookupTime(fixed, {}), fixed.time.fixed)
+  assert.deepEqual(run.lookupTime(fixed, { time: { ...time, span: timeLayers[0].span } }), timeLayers[0].span)
 })
 
 test('area lookup uses GeoData and the entity API without the SPARQL queue', async () => {
@@ -297,4 +298,27 @@ test('area lookup uses GeoData and the entity API without the SPARQL queue', asy
   assert.ok(result.entries[0].claims.P31.length)
   assert.ok(calls.every((call) => !call.url.includes('query.wikidata.org')))
   assert.equal(new URL(calls[0].url).searchParams.get('gsradius'), '300')
+})
+
+
+test('historical facts respect day precision and separate a dated event from its surroundings', () => {
+  const june = 1863 + 181 / 365
+  const second = { start: june + 1 / 365, end: june + 2 / 365 }
+  const third = { start: june + 2 / 365, end: june + 3 / 365 }
+  const modern = { kind: '政权与归属', valueLabel: '现代归属' }
+  const day = { kind: '事件', fact: '火灾', point: '1863-07-02T00:00:00Z', pointPrecision: '11' }
+  const partial = { kind: '事件', fact: '建成', point: '1863-07-01T00:00:00Z', pointPrecision: '10' }
+  const onlyYear = { kind: '事件', fact: '建立', point: '1863-01-01T00:00:00Z', pointPrecision: '9' }
+  assert.deepEqual(run.filterLookupRows([day, partial, modern, onlyYear], second, true), [day, partial, onlyYear])
+  assert.deepEqual(run.filterLookupRows([day, partial, modern, onlyYear], third, true), [partial, onlyYear])
+  assert.match(run.lookupRowLabel(run.withWhen([partial])[0]), /仅知年月/)
+  assert.notEqual(run.yearText(second), run.yearText(third))
+})
+
+test('an individual fact retains its link without putting source metadata into AI text', () => {
+  const content = { propLabel: '位于', value: 'Q61', valueLabel: 'Washington, D.C.', sourceUrl: 'https://example.org/source' }
+  assert.equal(run.lookupRowLink(content).url, 'https://www.wikidata.org/wiki/Q61')
+  assert.equal(run.lookupRowLink(content).source, 'https://example.org/source')
+  assert.equal(run.lookupRowLink({ value: 'javascript:alert(1)' }), undefined)
+  assert.equal(run.cleanLookupText('奉天殿火毁\n来源：史料 https://example.org/source'), '奉天殿火毁')
 })

@@ -1,0 +1,23 @@
+{
+  "tavernMapLookupPreset": 1,
+  "id": "builtin-tourism",
+  "name": "旅游检索",
+  "builtin": true,
+  "appliesTo": "entity",
+  "kind": "entity",
+  "template": "?item 有什么可看，以及可查到的参观资料",
+  "properties": ["P31", "P138", "P1435", "P149", "P366", "P276", "P131", "P856", "P3025", "P18"],
+  "time": { "follow": "timeline", "fallback": null },
+  "blocks": ["summary", "facts"],
+  "ai": "{propLabel}：{valueLabel} {when}",
+  "area": { "keep": "value", "property": "P31", "values": ["Q570116", "Q33506", "Q4989906", "Q860861", "Q22698", "Q838948", "Q16970", "Q32815", "Q9259", "Q194195", "Q174782", "Q16560", "Q839954", "Q23413"] },
+  "listTags": { "by": "value", "property": "P31" },
+  "resultTags": {
+    "by": "sections",
+    "sections": [
+      { "label": "看什么", "properties": ["P31", "P138", "P1435", "P149", "P366", "P18"] },
+      { "label": "位置", "properties": ["P276", "P131"] },
+      { "label": "参观资料", "properties": ["P856", "P3025"] }
+    ]
+  }
+}

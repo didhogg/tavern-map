@@ -6,6 +6,7 @@
  */
 import general from './presets/general.json' with { type: 'json' }
 import history from './presets/history.json' with { type: 'json' }
+import tourism from './presets/tourism.json' with { type: 'json' }
 import sameType from './presets/same-type.json' with { type: 'json' }
 import links from './presets/links.json' with { type: 'json' }
 import {
@@ -176,6 +177,7 @@ export function parsePreset(value: unknown): LookupPreset {
   if (kind === 'sparql') {
     if (typeof raw.query !== 'string' || !/\bSELECT\b/i.test(raw.query)) throw new Error(`预设“${name}”没有查询语句`)
     preset.query = raw.query
+    if (raw.includePlaceHistory === true) preset.includePlaceHistory = true
     const vars = raw.vars && typeof raw.vars === 'object' ? (raw.vars as Record<string, unknown>) : {}
     preset.vars = Object.fromEntries(Object.entries(vars).filter(([name, source]) => /^\?\w+$/.test(name) && isOneOf(VARIABLE_SOURCES, source))) as Record<string, LookupVarSource>
   }
@@ -197,7 +199,7 @@ export function presetFileText(preset: LookupPreset): string {
   return `${JSON.stringify({ [PRESET_FILE_KEY]: PRESET_FILE_VERSION, ...rest }, null, 2)}\n`
 }
 
-export const BUILTIN_PRESETS: LookupPreset[] = [general, history, sameType, links].map((file) => parsePreset(file))
+export const BUILTIN_PRESETS: LookupPreset[] = [general, history, tourism, sameType, links].map((file) => parsePreset(file))
 export const DEFAULT_PRESET_ID = BUILTIN_PRESETS[0].id
 
 export function builtinPreset(id: string): LookupPreset | undefined {

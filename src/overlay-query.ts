@@ -106,6 +106,46 @@ export function linesWithin(records: OverlayRecord[], center: LatLng, radiusM: n
     .sort((a, b) => a.distance - b.distance)
 }
 
+export function geometryDistance(geometry: Geometry | null, point: LatLng): number {
+  if (!geometry) return Infinity
+  if (geometry.type === 'GeometryCollection') return Math.min(Infinity, ...geometry.geometries.map((part) => geometryDistance(part, point)))
+  if (geometry.type === 'Point') return haversine(point.lat, point.lng, geometry.coordinates[1], geometry.coordinates[0])
+  if (geometry.type === 'MultiPoint') {
+    return geometry.coordinates.reduce((distance, [lng, lat]) => Math.min(distance, haversine(point.lat, point.lng, lat, lng)), Infinity)
+  }
+  if (containsPoint(geometry, point)) return 0
+  return lineDistance(point, [...lines(geometry), ...polygons(geometry).flat()])
+}
+
+export function geometryIntersectsBox(geometry: Geometry | null, box: { west: number; south: number; east: number; north: number }): boolean {
+  if (!geometry) return false
+  if (geometry.type === 'GeometryCollection') return geometry.geometries.some((part) => geometryIntersectsBox(part, box))
+  const inside = ([x, y]: Position) => x >= box.west && x <= box.east && y >= box.south && y <= box.north
+  if (geometry.type === 'Point') return inside(geometry.coordinates)
+  if (geometry.type === 'MultiPoint') return geometry.coordinates.some(inside)
+  // A segment intersects the rectangle if the allowed portions on each axis overlap.
+  const crosses = (a: Position, b: Position) => {
+    let from = 0
+    let to = 1
+    for (const [axis, low, high] of [[0, box.west, box.east], [1, box.south, box.north]]) {
+      const delta = b[axis] - a[axis]
+      if (delta === 0) {
+        if (a[axis] < low || a[axis] > high) return false
+        continue
+      }
+      const start = (low - a[axis]) / delta
+      const end = (high - a[axis]) / delta
+      from = Math.max(from, Math.min(start, end))
+      to = Math.min(to, Math.max(start, end))
+      if (to < from) return false
+    }
+    return true
+  }
+  return containsPoint(geometry, { lat: box.south, lng: box.west })
+    || [...lines(geometry), ...polygons(geometry).flat()].some((line) =>
+      line.some((point, index) => inside(point) || index > 0 && crosses(line[index - 1], point)))
+}
+
 /** Category counts, largest first; at most `max` named entries plus the rest summed. */
 export function topCategories(counts: Array<[string, number]>, max: number): { top: Array<[string, number]>; other: number } {
   const sorted = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))

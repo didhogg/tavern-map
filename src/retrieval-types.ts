@@ -27,6 +27,7 @@ export type LookupTarget = {
   wikipedia?: string
   /** lat/lng is only where the user clicked, not the thing's own place (a hand-named entry). */
   approximate?: boolean
+  localRows?: LookupRow[]
 }
 
 /** Where a query variable takes its value from (the registry is VARIABLE_SOURCES). */
@@ -107,6 +108,8 @@ export type LookupPreset = {
   kind: LookupPresetKind
   /** sparql: the query, starting with its `#TEMPLATE={…}` line. */
   query?: string
+  /** Also read dated statements about the selected place from the entity API. */
+  includePlaceHistory?: boolean
   /** sparql: value source of each BIND variable, e.g. { "?item": "target.id" }. */
   vars?: Record<string, LookupVarSource>
   /** entity: property ids in display order. */
@@ -137,6 +140,11 @@ export type LookupAreaEntry = {
   dist: number
   /** Simplified main values per property: item ids, dates (astronomical) or text. */
   claims: Record<string, string[]>
+  target?: LookupTarget
+  wikipedia?: string
+  span?: OverlayTimeSpan
+  evidence?: OverlayTimeSpan[]
+  rows?: LookupRow[]
 }
 
 /** Where an area search looks: around a point, or inside the map view. */
@@ -170,6 +178,7 @@ export type LookupResult = {
   time: OverlayTimeSpan | null
   /** The query text that ran (sparql presets), kept for "变成叠加层" and "打开 Wikidata". */
   query?: string
+  warning?: string
   fetchedAt: number
 }
 
@@ -179,6 +188,9 @@ export type LookupPick = {
   preset: string
   target: string
   time?: string
+  window?: string
+  fromArea?: boolean
+  targetId?: string
   lines: string[]
 }
 

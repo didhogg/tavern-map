@@ -5,7 +5,7 @@
   "builtin": true,
   "appliesTo": "entity",
   "kind": "entity",
-  "template": "?item 是什么：类型、所在地、起止时间和关键属性",
+  "template": "?item 的简介、用途和相关地点",
   "properties": [
     "P31",
     "P17",
@@ -50,7 +50,9 @@
     "P155",
     "P156",
     "P856",
-    "P18"
+    "P18",
+    "P366",
+    "P927"
   ],
   "time": {
     "follow": "fixed",
@@ -79,7 +81,9 @@
           "P138",
           "P856",
           "P149",
-          "P186"
+          "P186",
+          "P366",
+          "P927"
         ]
       },
       {
