@@ -81,7 +81,8 @@ export type OverlayWikidataQuerySource = {
   /** Name of the preset the query came from. */
   preset: string
 }
-export type OverlaySource = OverlayFileSource | OverlaySocrataSource | OverlayGeoJSONUrlSource | OverlayWikidataQuerySource
+export type OverlayOpenHistoricalMapSource = { kind: 'openhistoricalmap' }
+export type OverlaySource = OverlayOpenHistoricalMapSource | OverlayFileSource | OverlaySocrataSource | OverlayGeoJSONUrlSource | OverlayWikidataQuerySource
 export type OverlaySourceKind = OverlaySource['kind']
 
 export type OverlayDisplayMode = 'point' | 'heat' | 'shape'

@@ -300,7 +300,7 @@ export class OverlayController {
   /** Time chosen on the map, even with no dated overlay loaded. */
   timelineWindow(): OverlayTimeSpan | undefined {
     const state = this.timeState()
-    return this.prefs().cursor || state.layers.length ? state.window : undefined
+    return this.prefs().cursor || state.layers.some((spec) => spec.source.kind !== 'openhistoricalmap') ? state.window : undefined
   }
 
   lookupTimeLayers(): LookupTimeLayer[] {
@@ -473,7 +473,7 @@ export class OverlayController {
         const current = this.spec(spec.id)!
         return onlineAdapter(current)!.fetchTile(current, {
           bbox,
-          window: layerHasTime(current) ? this.timeState()?.window : undefined,
+          window: layerHasTime(current) && !onlineAdapter(current)?.filterTimeLocally ? this.timelineWindow() : undefined,
           limit: current.display.perTileLimit,
           signal,
         })
@@ -494,7 +494,7 @@ export class OverlayController {
     return spec.source.kind === 'file' ? this.fileRecords.get(spec.id) ?? [] : this.loaders.get(spec.id)?.list() ?? []
   }
 
-  private shownRecords(spec: OverlaySpec, window = this.timeState()?.window): OverlayRecord[] {
+  private shownRecords(spec: OverlaySpec, window = this.timelineWindow()): OverlayRecord[] {
     return recordsInWindow(spec, this.allRecords(spec), layerHasTime(spec) ? window : undefined)
   }
 
@@ -506,12 +506,13 @@ export class OverlayController {
     const saved = prefs.cursor
     const year = saved?.year ?? new Date().getFullYear()
     const dataRange = unionRange(layers.map((spec) => spec.timeRange!))
+    const regularRange = unionRange(layers.filter((spec) => spec.source.kind !== 'openhistoricalmap').map((spec) => spec.timeRange!))
     const range = dataRange
       ? unionRange(saved ? [dataRange, cursorSpan(saved)] : [dataRange])!
       : { start: year - 50, end: year + 51 }
     const step = stepForRange(range)
     const positions = stepPositions(range, step)
-    const cursor = saved ?? (dataRange ? positions[0] : { year })
+    const cursor = saved ?? (regularRange ? stepPositions(regularRange, stepForRange(regularRange))[0] : { year })
     return { range, step, positions, cursor, window: cursorSpan(cursor), index: positionIndex(positions, cursor), layers }
   }
 
@@ -529,7 +530,7 @@ export class OverlayController {
     const key = JSON.stringify(this.timelineWindow() ?? null)
     if (key !== this.windowKey) {
       this.windowKey = key
-      for (const [id, loader] of this.loaders) { const owner = this.spec(id); if (owner && layerHasTime(owner)) loader.reset() }
+      for (const [id, loader] of this.loaders) { const owner = this.spec(id); if (owner && layerHasTime(owner) && !onlineAdapter(owner)?.filterTimeLocally) loader.reset() }
       this.drawAll()
       this.refreshOnline()
       this.host.changed()
@@ -1122,6 +1123,10 @@ export class OverlayController {
       findPreset: (columns) => this.rememberedPreset(columns),
     })
     if (!spec) return
+    if (spec.source.kind === 'openhistoricalmap' && this.specs.some((layer) => layer.source.kind === 'openhistoricalmap')) {
+      this.host.toast('已经添加了 OpenHistoricalMap')
+      return
+    }
     spec.order = this.nextOrder()
     await saveOverlay(spec)
     await this.remember(spec)
@@ -1152,6 +1157,9 @@ export class OverlayController {
       if (!table) { this.host.toast('原文件还没读完'); return }
       next = await fileFieldsDialog(this.dialogHost(), { table, fileName: spec.source.fileName, bytes: spec.source.bytes, spec })
       if (next) this.fileRecords.set(spec.id, tableRecords(table, next.fields, next.time))
+    } else if (spec.source.kind === 'openhistoricalmap') {
+      this.host.toast('OpenHistoricalMap 的日期和名称字段已配置，可在本层设置里调整显示和时间范围')
+      return
     } else if (spec.source.kind === 'wikidata-query') {
       this.host.toast('这层来自检索结果：查询内容在检索预设里改；显示、时间、标题在这层的设置里改')
       return
@@ -1396,7 +1404,11 @@ export class OverlayController {
         <div class="tm-head-actions"><button type="button" data-ov-card-close title="关闭">×</button></div></header>
       <div class="tm-place-body">
         <div class="tm-place-detail-meta">${esc(spec.name)}${detail.record.row !== undefined ? ` · 第 ${detail.record.row} 行` : ''}${time ? ` · ${esc(time)}` : ''}</div>
-        ${point ? '<div class="tm-place-actions"><button type="button" data-ov-card-center>居中</button></div>' : ''}
+        ${point || spec.source.kind === 'openhistoricalmap' ? `<div class="tm-place-actions">
+          ${point ? '<button type="button" data-ov-card-center>居中</button>' : ''}
+          ${spec.source.kind === 'openhistoricalmap' && /^(node|way|relation)\/[1-9]\d*$/.test(detail.record.key)
+            ? `<a class="tm-mini-btn" href="https://www.openhistoricalmap.org/${detail.record.key}" target="_blank" rel="noreferrer">打开原记录</a>` : ''}
+        </div>` : ''}
         ${detail.loading ? '<p class="tm-ov-muted">正在取整条记录…</p>' : ''}
         ${detail.error ? `<p class="tm-ov-warn">${esc(detail.error)}</p>` : ''}
         <table class="tm-ov-fields">${rows.map(([label, value]) => `<tr><th>${esc(label)}</th><td>${esc(value)}</td></tr>`).join('')}</table>

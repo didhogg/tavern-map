@@ -47,9 +47,11 @@ export function tilesForView(bounds: BBox, zoom: number, maxLevel = Infinity): {
   const level = Math.min(2 * Math.floor(zoom / 2), maxLevel)
   const primary = bboxToTile(bounds) as Tile
   if (primary[2] >= level) return { level, tiles: [primary] }
-  let candidates = getChildren(primary) as Tile[]
-  while (candidates[0][2] < level) candidates = candidates.flatMap((tile) => getChildren(tile) as Tile[])
-  return { level, tiles: candidates.filter((tile) => tileOverlaps(tile, bounds)) }
+  let candidates: Tile[] = [primary]
+  for (let z = primary[2]; z < level && candidates.length; z++) {
+    candidates = candidates.flatMap((tile) => (getChildren(tile) as Tile[]).filter((child) => tileOverlaps(child, bounds)))
+  }
+  return { level, tiles: candidates }
 }
 
 export function tileOverlaps(tile: Tile, bounds: BBox): boolean {

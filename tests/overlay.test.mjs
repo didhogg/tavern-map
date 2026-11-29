@@ -347,3 +347,44 @@ test('overlay lookup matches a road crossing the view and an enclosing area', ()
   assert.equal(query.geometryDistance(road, { lat: 0, lng: 0 }), 0)
   assert.equal(query.geometryDistance(area, { lat: 0, lng: 0 }), 0)
 })
+
+test('OpenHistoricalMap preserves points, line and polygon geometry, linked data, and exclusive end dates', async () => {
+  const adapter = sources.SOURCE_KINDS.openhistoricalmap
+  const calls = []
+  const answer = {
+    elements: [
+      { type: 'node', id: 11, lat: 48.85, lon: 2.35, tags: { name: '旧址', start_date: '1801', end_date: '1901-02-04', wikidata: 'Q1' } },
+      { type: 'way', id: 12, nodes: [20, 21], geometry: [{ lat: 48.85, lon: 2.35 }, { lat: 48.86, lon: 2.36 }], tags: { name: '老路', highway: 'path', start_date: '1700' } },
+      { type: 'way', id: 13, nodes: [31, 32, 33, 31],
+        geometry: [{ lat: 48.85, lon: 2.35 }, { lat: 48.86, lon: 2.35 }, { lat: 48.86, lon: 2.36 }, { lat: 48.85, lon: 2.35 }],
+        tags: { name: '旧建筑', building: 'yes', start_date: '-0051', end_date: '0120' } },
+    ],
+  }
+  const result = await adapter.fetchTile(spec({ source: { kind: 'openhistoricalmap' } }), {
+    bbox: [2.3, 48.8, 2.4, 48.9], window: time.calendarSpan(1900), limit: 7,
+  }, async (url, init) => {
+    calls.push([url, init])
+    return Response.json(answer)
+  })
+  const url = new URL(calls[0][0])
+  assert.equal(url.hostname, 'overpass-api.openhistoricalmap.org')
+  assert.match(url.searchParams.get('data'), /48\.800000,2\.300000,48\.900000,2\.400000\);out geom qt 8/)
+  assert.ok(!url.searchParams.get('data').includes('1900'), 'dates are applied locally')
+  assert.equal(result.truncated, false)
+  assert.deepEqual(Object.fromEntries(result.records.map((record) => [record.key, record.geometry.type])), {
+    'node/11': 'Point', 'way/12': 'LineString', 'way/13': 'Polygon',
+  })
+  const monument = result.records.find((record) => record.key === 'node/11')
+  assert.equal(monument.props.wikidata, 'Q1')
+  assert.equal(monument.props.source_url, 'https://www.openhistoricalmap.org/node/11')
+  assert.equal(time.overlaps(monument.time, time.calendarSpan(1901, 2, 3)), true)
+  assert.equal(time.overlaps(monument.time, time.calendarSpan(1901, 2, 4)), false)
+  assert.equal(result.records.find((record) => record.key === 'way/12').time.end, Infinity)
+  assert.equal(result.records.find((record) => record.key === 'way/13').time.start, -51)
+})
+
+test('the online overlay loader prunes tiles outside a narrow view crossing the prime meridian', () => {
+  const { tiles } = tilesForView([-0.002, 51.49, 0.002, 51.51], 14)
+  assert.ok(tiles.length >= 2 && tiles.length <= 8)
+  assert.ok(tiles.every((tile) => tile[2] === 14))
+})

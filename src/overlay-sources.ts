@@ -7,7 +7,8 @@
  * New kinds are added to SOURCE_KINDS; nothing else switches on the kind.
  */
 import type { Feature, FeatureCollection } from 'geojson'
-import { isoOfDecimal, recordTimeFor } from './overlay-time'
+import osmToGeoJSON from 'osmtogeojson'
+import { isoOfDecimal, parseTimeValue, recordTimeFor } from './overlay-time'
 import { parseWktPoint } from './overlay-detect'
 import { bindQuery, sparqlPoint } from './retrieval-presets'
 import { wikidata } from './retrieval-wikidata'
@@ -15,6 +16,7 @@ import type {
   OverlayTimeConfig,
   OverlayFieldMap,
   OverlayGeoJSONUrlSource,
+  OverlayOpenHistoricalMapSource,
   OverlayRecord,
   OverlaySocrataSource,
   OverlaySource,
@@ -31,6 +33,8 @@ export type NearbyResult = { total: number; byCategory: Array<[string, number]> 
 
 export type SourceAdapter<S extends OverlaySource = OverlaySource> = {
   label: string
+  /** The server returns records for all dates; changing the date only redraws them. */
+  filterTimeLocally?: boolean
   /** Deepest tile level to request (coarser tiles = fewer requests to a rate-limited service). */
   maxTileLevel?(spec: OverlaySpec & { source: S }): number
   fetchTile(spec: OverlaySpec & { source: S }, query: TileQuery, fetcher?: typeof fetch): Promise<TileResult>
@@ -235,8 +239,87 @@ const wikidataQuerySource: SourceAdapter<OverlayWikidataQuerySource> = {
   },
 }
 
+const OHM_ENDPOINT = 'https://overpass-api.openhistoricalmap.org/api/interpreter'
+const OHM_LIMIT = 650
+type OverpassAnswer = { elements: Array<{ type: string; id: number; tags?: Record<string, string> }>; remark?: string }
+let ohmQueue: Promise<unknown> = Promise.resolve()
+let ohmRetryAt = 0
+
+export function openHistoricalMapTileUrl(query: TileQuery): string {
+  const [west, south, east, north] = query.bbox
+  const box = [south, west, north, east].map((coordinate) => coordinate.toFixed(6)).join(',')
+  const limit = Math.min(OHM_LIMIT, Math.max(1, Math.floor(query.limit)))
+  const data = `[out:json][timeout:18];nwr[~"^(name|historic|start_date(:edtf)?|end_date(:edtf)?)$"~"."](${box});out geom qt ${limit + 1};`
+  return `${OHM_ENDPOINT}?${new URLSearchParams({ data })}`
+}
+
+function historicalDate(props: Record<string, unknown>, field: 'start_date' | 'end_date'): OverlayTimeSpan | null {
+  return parseTimeValue(props[field]) ?? parseTimeValue(props[field + ':edtf'])
+}
+
+export function openHistoricalMapRecords(data: OverpassAnswer): OverlayRecord[] {
+  const elements = new Map(data.elements.map((element) => [`${element.type}/${element.id}`, element.tags]))
+  const features = osmToGeoJSON(data, { flatProperties: true }).features
+  return features.flatMap((feature) => {
+    const key = String(feature.id ?? feature.properties?.id ?? '')
+    const tags = elements.get(key)
+    if (!tags || !feature.geometry || !/^(node|way|relation)\/[1-9]\d*$/.test(key)) return []
+    const props = {
+      ...tags,
+      id: key,
+      name: tags.name || tags['name:zh'] || tags['name:en'] || tags.historic || key,
+      category: tags.historic || tags.amenity || tags.building && '建筑'
+        || tags.highway && '道路' || tags.boundary && '边界' || tags.place || tags.natural || '历史要素',
+      source_url: `https://www.openhistoricalmap.org/${key}`,
+    }
+    const start = historicalDate(props, 'start_date')
+    const end = historicalDate(props, 'end_date')
+    const time = start || end ? { start: start?.start ?? -Infinity, end: end?.start ?? Infinity } : undefined
+    return [{ key, props, geometry: feature.geometry, ...(time && time.start < time.end ? { time } : {}) }]
+  })
+}
+
+const openHistoricalMap: SourceAdapter<OverlayOpenHistoricalMapSource> = {
+  label: 'OpenHistoricalMap',
+  filterTimeLocally: true,
+  maxTileLevel: () => 14,
+  async fetchTile(_spec, query, fetcher = fetch) {
+    const run = async (): Promise<TileResult> => {
+      query.signal?.throwIfAborted()
+      if (Date.now() < ohmRetryAt) throw new Error('OpenHistoricalMap 暂时限速，请稍后移动地图重试')
+      const controller = new AbortController()
+      const abort = () => controller.abort()
+      query.signal?.addEventListener('abort', abort, { once: true })
+      const timer = setTimeout(abort, 24000)
+      try {
+        const response = await fetcher(openHistoricalMapTileUrl(query), { signal: controller.signal })
+        if (response.status === 429) {
+          ohmRetryAt = Date.now() + 1000 * (Number(response.headers.get('Retry-After')) || 45)
+          throw new Error('OpenHistoricalMap 暂时限速，请稍后移动地图重试')
+        }
+        if (!response.ok) throw new Error(`OpenHistoricalMap 请求失败（HTTP ${response.status}）`)
+        const data = await response.json() as OverpassAnswer
+        if (!Array.isArray(data.elements)) throw new Error('OpenHistoricalMap 返回的数据格式异常')
+        if (data.remark && !data.elements.length) throw new Error('OpenHistoricalMap 未完成查询，请稍后重试')
+        const limit = Math.min(OHM_LIMIT, Math.max(1, Math.floor(query.limit)))
+        return { records: openHistoricalMapRecords({ elements: data.elements.slice(0, limit) }), truncated: !!data.remark || data.elements.length > limit }
+      } catch (error) {
+        if (!query.signal?.aborted && controller.signal.aborted) throw new Error('OpenHistoricalMap 请求超时，请稍后移动地图重试')
+        throw error
+      } finally {
+        clearTimeout(timer)
+        query.signal?.removeEventListener('abort', abort)
+      }
+    }
+    const result = ohmQueue.then(run)
+    ohmQueue = result.catch(() => undefined)
+    return result
+  },
+}
+
 export const SOURCE_KINDS: { [K in OverlaySource['kind']]?: SourceAdapter<Extract<OverlaySource, { kind: K }>> } = {
   socrata,
+  openhistoricalmap: openHistoricalMap,
   'geojson-url': geojsonUrlSource,
   'wikidata-query': wikidataQuerySource,
 }

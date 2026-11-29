@@ -372,6 +372,29 @@ export function fileFieldsDialog(host: HTMLElement, options: {
   })
 }
 
+function openHistoricalMapPreset(defaults?: NewLayerDefaults): OverlaySpec {
+  const now = Date.now()
+  const year = new Date(now).getFullYear()
+  return {
+    id: newOverlayId(),
+    name: 'OpenHistoricalMap',
+    source: { kind: 'openhistoricalmap' },
+    columns: ['name', 'category', 'start_date', 'end_date', 'wikidata', 'wikipedia', 'source_url'],
+    fields: { name: 'name', id: 'id', category: 'category', time: 'start_date', timeEnd: 'end_date', wikidata: 'wikidata' },
+    fieldMeta: { source_url: { label: 'OpenHistoricalMap 原记录', ai: false }, wikidata: { ai: false }, wikipedia: { ai: false } },
+    titleColumns: ['name'],
+    fieldSource: 'OpenHistoricalMap',
+    display: { ...DEFAULT_OVERLAY_DISPLAY, mode: 'shape', minZoom: 12, perTileLimit: 650, labels: true },
+    time: { mode: 'range', undated: 'show' },
+    timeRange: { start: -4000, end: year + 1 },
+    visible: defaults?.visible ?? true,
+    ai: defaults?.ai ?? true,
+    order: now,
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
 /** Add or edit an online layer (Socrata dataset or generic GeoJSON URL). */
 export function onlineDialog(host: HTMLElement, spec?: OverlaySpec, options: {
   defaults?: NewLayerDefaults
@@ -402,6 +425,8 @@ export function onlineDialog(host: HTMLElement, spec?: OverlaySpec, options: {
       const pick = (field: keyof OverlayFieldMap, label: string, list: string[]) =>
         `<label>${label}<select data-ov-field="${field}">${columnOptions(list.length ? list : columns, fields[field], samples, '（不用）', state.meta)}</select></label>`
       dialog.body.innerHTML = `
+        ${!spec ? `<div class="tm-ov-row"><button type="button" class="tm-primary" data-ov-add-ohm>加入 OpenHistoricalMap</button>
+          <span class="tm-ov-muted">历史地点、道路和区域 · 放大后按视野加载</span></div>` : ''}
         <div class="tm-ov-row">类型
           <label class="tm-ov-pill"><input type="radio" name="ov-kind" value="socrata"${kind === 'socrata' ? ' checked' : ''}${spec ? ' disabled' : ''}> Socrata 数据集</label>
           <label class="tm-ov-pill"><input type="radio" name="ov-kind" value="geojson-url"${kind === 'geojson-url' ? ' checked' : ''}${spec ? ' disabled' : ''}> 通用 GeoJSON 网址</label>
@@ -516,6 +541,7 @@ export function onlineDialog(host: HTMLElement, spec?: OverlaySpec, options: {
     dialog.root.addEventListener('click', (event) => {
       const target = event.target as HTMLElement
       if (target.closest('[data-ov-close],[data-ov-cancel]')) { finish(null); return }
+      if (target.closest('[data-ov-add-ohm]') && !spec) { finish(openHistoricalMapPreset(options.defaults)); return }
       if (target.closest('[data-ov-describe]')) { void describe(); return }
       const fieldButton = target.closest('[data-ov-fields]') as HTMLElement | null
       if (fieldButton && onFieldEvent(fieldButton, description?.columns.map((c) => c.fieldName) ?? spec?.columns ?? [], state)) { render(); return }
