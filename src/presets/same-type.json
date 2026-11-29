@@ -1,0 +1,23 @@
+{
+  "tavernMapLookupPreset": 1,
+  "id": "builtin-same-type",
+  "name": "视野内同类",
+  "builtin": true,
+  "appliesTo": "entity",
+  "kind": "sparql",
+  "query": "#TEMPLATE={\"template\":{\"zh\":\"视野里和 ?item 同类的条目\",\"en\":\"Items in view of the same type as ?item\"},\"variables\":{\"?item\":{}}}\nSELECT DISTINCT ?place ?placeLabel ?placeDescription ?coord ?start ?end WHERE {\n  BIND(wd:Q1151087 AS ?item)\n  BIND(\"Point(108.90 34.22)\"^^geo:wktLiteral AS ?sw)\n  BIND(\"Point(109.00 34.30)\"^^geo:wktLiteral AS ?ne)\n  ?item wdt:P31 ?type .\n  SERVICE wikibase:box { ?place wdt:P625 ?coord . bd:serviceParam wikibase:cornerSouthWest ?sw . bd:serviceParam wikibase:cornerNorthEast ?ne . }\n  ?place wdt:P31 ?type .\n  OPTIONAL { ?place wdt:P571 ?start }\n  OPTIONAL { ?place wdt:P576 ?end }\n  SERVICE wikibase:label { bd:serviceParam wikibase:language \"[AUTO_LANGUAGE],zh,en\". }\n}\nLIMIT 300",
+  "vars": {
+    "?item": "target.id",
+    "?sw": "view.sw",
+    "?ne": "view.ne"
+  },
+  "time": {
+    "follow": "fixed",
+    "fixed": null
+  },
+  "blocks": [
+    "list",
+    "count"
+  ],
+  "ai": "{placeLabel}（{when}）· {placeDescription}"
+}

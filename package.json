@@ -1,6 +1,6 @@
 {
   "name": "tavern-map",
-  "version": "0.14.0",
+  "version": "0.16.0",
   "private": true,
   "type": "module",
   "description": "Standalone SillyTavern map extension: real-world map, nearby places, Wikipedia, prompt injection.",
@@ -16,7 +16,8 @@
     "maplibre-gl": "^6.16.0",
     "papaparse": "^5.7.1",
     "shpjs": "6.2.0",
-    "topojson-client": "3.1.0"
+    "topojson-client": "3.1.0",
+    "wikibase-sdk": "12.0.1"
   },
   "devDependencies": {
     "@types/papaparse": "^5.5.2",

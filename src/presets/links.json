@@ -1,0 +1,33 @@
+{
+  "tavernMapLookupPreset": 1,
+  "id": "builtin-links",
+  "name": "打开网址",
+  "builtin": true,
+  "appliesTo": "any",
+  "kind": "links",
+  "template": "用 ?item 的名字、编号或位置打开网页",
+  "links": [
+    {
+      "label": "维基百科搜索",
+      "url": "https://zh.wikipedia.org/w/index.php?search={name}"
+    },
+    {
+      "label": "Wikidata 条目",
+      "url": "https://www.wikidata.org/wiki/{id}"
+    },
+    {
+      "label": "OpenHistoricalMap 这里",
+      "url": "https://www.openhistoricalmap.org/#map=15/{lat}/{lng}"
+    },
+    {
+      "label": "OpenStreetMap 这里",
+      "url": "https://www.openstreetmap.org/#map=17/{lat}/{lng}"
+    }
+  ],
+  "time": {
+    "follow": "fixed",
+    "fixed": null
+  },
+  "blocks": [],
+  "ai": ""
+}

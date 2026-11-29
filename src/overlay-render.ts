@@ -253,14 +253,25 @@ export class OverlayRenderer {
 
   /** Overlay record under a click, if any. */
   hit(point: PointLike): { layerId: string; key: string } | undefined {
+    return this.hits(point)[0]
+  }
+
+  /** Every overlay record under a click, topmost first, each once. */
+  hits(point: PointLike): Array<{ layerId: string; key: string }> {
     const map = this.map()
-    if (!map) return undefined
+    if (!map) return []
     const layers = map.getStyle().layers
       .filter((layer) => layer.id.startsWith(PREFIX) && !layer.id.endsWith('-heat') && map.getLayoutProperty(layer.id, 'visibility') !== 'none')
       .map((layer) => layer.id)
-    if (!layers.length) return undefined
-    const feature = map.queryRenderedFeatures(point, { layers }).find((item) => item.properties?._k !== undefined)
-    const id = feature ? overlayIdOfLayer(feature.layer.id) : undefined
-    return feature && id ? { layerId: id, key: String(feature.properties._k) } : undefined
+    if (!layers.length) return []
+    const seen = new Set<string>()
+    return map.queryRenderedFeatures(point, { layers }).flatMap((feature) => {
+      const layerId = overlayIdOfLayer(feature.layer.id)
+      if (!layerId || feature.properties?._k === undefined) return []
+      const key = String(feature.properties._k)
+      if (seen.has(`${layerId}|${key}`)) return []
+      seen.add(`${layerId}|${key}`)
+      return [{ layerId, key }]
+    })
   }
 }

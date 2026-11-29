@@ -36,13 +36,15 @@ export type LoaderStatus = {
 
 export type LoaderOptions = {
   minZoom: number
+  /** Coarsest-allowed tiling: requests use tiles no deeper than this level (rate-limited services). */
+  maxLevel?: number
   maxTiles?: number
   fetchTile: (tile: Tile, bbox: BBox, signal: AbortSignal) => Promise<TileResult>
   onUpdate: (records: OverlayRecord[], status: LoaderStatus) => void
 }
 
-export function tilesForView(bounds: BBox, zoom: number): { level: number; tiles: Tile[] } {
-  const level = 2 * Math.floor(zoom / 2)
+export function tilesForView(bounds: BBox, zoom: number, maxLevel = Infinity): { level: number; tiles: Tile[] } {
+  const level = Math.min(2 * Math.floor(zoom / 2), maxLevel)
   const primary = bboxToTile(bounds) as Tile
   if (primary[2] >= level) return { level, tiles: [primary] }
   let candidates = getChildren(primary) as Tile[]
@@ -127,7 +129,7 @@ export class OverlayTileLoader {
       this.emit()
       return
     }
-    const { tiles } = tilesForView(bounds, zoom)
+    const { tiles } = tilesForView(bounds, zoom, this.options.maxLevel)
     const missing = tiles.filter((tile) => !this.tiles.has(tileToQuadkey(tile)))
     if (!missing.length) {
       if (this.state === 'zoom' || this.state === 'idle') this.state = 'ready'

@@ -1,0 +1,83 @@
+{
+  "head" : {
+    "vars" : [ "kind", "value", "valueLabel", "start", "end" ]
+  },
+  "results" : {
+    "bindings" : [ {
+      "kind" : {
+        "type" : "literal",
+        "value" : "所属国家"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q148"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "中华人民共和国"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "属于"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q98979637"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "十一大历史文化名楼"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "属于"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q133281813"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "西安钟楼、鼓楼"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "所属行政区"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q5826"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "西安市"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "文物等级"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q1188574"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "全国重点文物保护单位"
+      },
+      "start" : {
+        "datatype" : "http://www.w3.org/2001/XMLSchema#dateTime",
+        "type" : "literal",
+        "value" : "1996-11-20T00:00:00Z"
+      }
+    } ]
+  }
+}

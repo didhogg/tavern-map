@@ -1,0 +1,371 @@
+{
+  "head" : {
+    "vars" : [ "kind", "value", "valueLabel", "start", "end" ]
+  },
+  "results" : {
+    "bindings" : [ {
+      "kind" : {
+        "type" : "literal",
+        "value" : "所属行政区"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q9683"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "唐朝"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "所属行政区"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q34756"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "秦國"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "所属行政区"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q1069609"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "西周"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "取代"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q6501000"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "长安"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "属于"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q47974"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "陕西省"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "所属行政区"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q7405"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "隋朝"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q130252755"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "西安市精神卫生中心"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q124625130"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "西安大獎賽"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q118613812"
+      },
+      "valueLabel" : {
+        "xml:lang" : "en",
+        "type" : "literal",
+        "value" : "2023 China–Central Asia summit"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q104719375"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "2019冠状病毒病西安市疫情"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q99298189"
+      },
+      "valueLabel" : {
+        "xml:lang" : "en",
+        "type" : "literal",
+        "value" : "Xi'an Jiaotong University School of Law"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q99290009"
+      },
+      "valueLabel" : {
+        "xml:lang" : "en",
+        "type" : "literal",
+        "value" : "Xidan University School of Electronic Engineering"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q99290008"
+      },
+      "valueLabel" : {
+        "xml:lang" : "en",
+        "type" : "literal",
+        "value" : "Northwestern Polytechnical University School of Automation"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q99286761"
+      },
+      "valueLabel" : {
+        "xml:lang" : "en",
+        "type" : "literal",
+        "value" : "Shaanxi Normal University International Business School"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q99286759"
+      },
+      "valueLabel" : {
+        "xml:lang" : "en",
+        "type" : "literal",
+        "value" : "Xi'an Jiaotong University School of Management"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q99285142"
+      },
+      "valueLabel" : {
+        "xml:lang" : "en",
+        "type" : "literal",
+        "value" : "Chang'an University Yanta Campus"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q64807579"
+      },
+      "valueLabel" : {
+        "type" : "literal",
+        "value" : "Q64807579"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q50578738"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "禹跡圖"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q39088776"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "華夷圖"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q24836063"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "沣东 · 沣河生态景区"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q15914622"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "西安交通大学医学部"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q11148330"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "浐灞生态区"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q8049035"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "药家鑫案"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q1158530"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "大明宫"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q1151210"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "陕西历史博物馆"
+      }
+    }, {
+      "kind" : {
+        "type" : "literal",
+        "value" : "在这里发生"
+      },
+      "value" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q47672"
+      },
+      "valueLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "秦始皇兵马俑"
+      }
+    } ]
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "head" : {
+    "vars" : [ "place", "placeLabel", "placeDescription", "coord", "start", "end" ]
+  },
+  "results" : {
+    "bindings" : [ {
+      "place" : {
+        "type" : "uri",
+        "value" : "http://www.wikidata.org/entity/Q1151087"
+      },
+      "coord" : {
+        "datatype" : "http://www.opengis.net/ont/geosparql#wktLiteral",
+        "type" : "literal",
+        "value" : "Point(108.942377141 34.261014529)"
+      },
+      "placeLabel" : {
+        "xml:lang" : "zh",
+        "type" : "literal",
+        "value" : "西安钟楼"
+      },
+      "placeDescription" : {
+        "xml:lang" : "en",
+        "type" : "literal",
+        "value" : "building in Xi'an, China"
+      }
+    } ]
+  }
+}

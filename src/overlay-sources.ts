@@ -8,6 +8,9 @@
  */
 import type { Feature, FeatureCollection } from 'geojson'
 import { isoOfDecimal, recordTimeFor } from './overlay-time'
+import { parseWktPoint } from './overlay-detect'
+import { bindQuery, sparqlPoint } from './retrieval-presets'
+import { wikidata } from './retrieval-wikidata'
 import type {
   OverlayTimeConfig,
   OverlayFieldMap,
@@ -17,6 +20,7 @@ import type {
   OverlaySource,
   OverlaySpec,
   OverlayTimeSpan,
+  OverlayWikidataQuerySource,
 } from './overlay-types'
 
 export type BBox = [west: number, south: number, east: number, north: number]
@@ -27,6 +31,8 @@ export type NearbyResult = { total: number; byCategory: Array<[string, number]> 
 
 export type SourceAdapter<S extends OverlaySource = OverlaySource> = {
   label: string
+  /** Deepest tile level to request (coarser tiles = fewer requests to a rate-limited service). */
+  maxTileLevel?(spec: OverlaySpec & { source: S }): number
   fetchTile(spec: OverlaySpec & { source: S }, query: TileQuery, fetcher?: typeof fetch): Promise<TileResult>
   fetchRecord?(spec: OverlaySpec & { source: S }, key: string, signal?: AbortSignal, fetcher?: typeof fetch): Promise<Record<string, unknown> | null>
   nearby?(
@@ -184,9 +190,55 @@ const geojsonUrlSource: SourceAdapter<OverlayGeoJSONUrlSource> = {
   },
 }
 
+// ── Wikidata query (a lookup result kept as a layer, 0.16.0) ──
+
+/** Bind the view / time variables of a kept query for one tile. */
+export function wikidataTileQuery(source: OverlayWikidataQuerySource, query: TileQuery): string {
+  const [west, south, east, north] = query.bbox
+  const window = query.window
+  const value = {
+    'view.sw': sparqlPoint(west, south),
+    'view.ne': sparqlPoint(east, north),
+    'time.from': String(window ? Math.floor(window.start) : -10000),
+    'time.to': String(window ? Math.ceil(window.end - 1e-9) - 1 : 10000),
+  }
+  return bindQuery(source.query, Object.fromEntries(Object.entries(source.vars).map(([name, from]) => [name, value[from]])))
+}
+
+/**
+ * Time of a lookup-layer record. On Wikidata a start without an end means "still so"
+ * (an inception without a dissolution, a qualifier P580 without P582), so the span stays open.
+ */
+export function lookupRecordTime(spec: Pick<OverlaySpec, 'fields' | 'time'>, props: Record<string, unknown>): OverlayTimeSpan | undefined {
+  const span = recordTimeFor(spec, props)
+  if (!span) return undefined
+  const end = spec.fields.timeEnd ? props[spec.fields.timeEnd] : undefined
+  return end === undefined || end === null || end === '' ? { ...span, end: Infinity } : span
+}
+
+const wikidataQuerySource: SourceAdapter<OverlayWikidataQuerySource> = {
+  label: 'Wikidata 查询',
+  // A query that does not use the view runs once for the whole world (tile 0/0/0);
+  // one that does uses city-sized tiles, since the query service allows few requests.
+  maxTileLevel: (spec) => (Object.values(spec.source.vars).some((from) => from.startsWith('view.')) ? 10 : 0),
+  async fetchTile(spec, query) {
+    const table = await wikidata.query(wikidataTileQuery(spec.source, query))
+    const keyColumn = table.columns.find((column) => column !== spec.source.point && table.rows.some((row) => /^Q\d+$/.test(row[column] ?? '')))
+    const records: OverlayRecord[] = table.rows.flatMap((row, index) => {
+      const point = parseWktPoint(row[spec.source.point])
+      if (!point) return []
+      const props: Record<string, unknown> = { ...row }
+      const span = lookupRecordTime(spec, props)
+      return [{ key: (keyColumn && row[keyColumn]) || `${point.join(',')}|${index}`, props, geometry: { type: 'Point', coordinates: point }, ...(span ? { time: span } : {}) }]
+    })
+    return { records, truncated: false }
+  },
+}
+
 export const SOURCE_KINDS: { [K in OverlaySource['kind']]?: SourceAdapter<Extract<OverlaySource, { kind: K }>> } = {
   socrata,
   'geojson-url': geojsonUrlSource,
+  'wikidata-query': wikidataQuerySource,
 }
 
 export function onlineAdapter(spec: OverlaySpec): SourceAdapter | undefined {

@@ -289,6 +289,7 @@ export function loadState(ctx: StContext): MapState {
       value.lastTab === 'nearby' ||
       value.lastTab === 'wiki' ||
       value.lastTab === 'saved' ||
+      value.lastTab === 'lookup' ||
       value.lastTab === 'route'
         ? value.lastTab
         : undefined,

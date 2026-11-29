@@ -172,7 +172,7 @@ export type MapState = {
   placeNotes?: Record<string, PlaceNote>
   poiBriefs: PoiBrief[]
   poiAllToAI: boolean
-  lastTab?: 'nearby' | 'wiki' | 'saved' | 'route'
+  lastTab?: 'nearby' | 'wiki' | 'saved' | 'route' | 'lookup'
   /** Last top-level map mode, preserved across closing/reopening the panel. */
   lastMapMode?: 'real' | 'layer'
   lastWiki?: WikiRef

@@ -192,7 +192,7 @@ function bars(entries: Array<[string, number]>): string {
 
 const FIELD_LABELS: Array<[keyof OverlayFieldMap, string]> = [
   ['lng', '经度'], ['lat', '纬度'], ['wkt', 'WKT 点'], ['time', '时间'], ['timeEnd', '结束时间'],
-  ['category', '分类'], ['name', '名称'], ['weight', '热力加权'],
+  ['category', '分类'], ['name', '名称'], ['weight', '热力加权'], ['wikidata', 'Wikidata 编号 / 维基链接'],
 ]
 
 export const TIME_MODES: Array<[OverlayTimeMode, string]> = [

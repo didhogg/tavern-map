@@ -143,6 +143,7 @@ export const FIELD_RULES: Rule[] = [
   { field: 'time', accept: (s) => s.filled > 0 && s.timeRatio >= MOSTLY, contentOnly: true },
   { field: 'timeEnd', names: /(^|[._\s-])(end|until|till|to)($|[._\s-]|date|time|year)|结束|結束|终止|止/i, accept: datedOrYears },
   { field: 'name', names: /^(name|title|label|名称|名字|名稱|标题)$/i, accept: (s) => s.filled > 0 },
+  { field: 'wikidata', names: /^(wikidata|wikidata[._\s-]?id|qid|wd[._-]?id|wikipedia|wiki)$|wikidata/i, accept: (s) => s.filled > 0 && s.samples.some((sample) => /\bQ[1-9]\d*\b|wikipedia\.org\/wiki\/|^[a-z]{2,3}:\S/.test(sample)) },
   { field: 'category', names: /type|category|class|kind|desc|flag|status|类|類|类型|分类/i, accept: (s) => !s.distinctCapped && s.distinct >= 2 && s.distinct <= 200 && s.numberRatio < MOSTLY, contentOnly: true },
   { field: 'id', names: /(^|_)(id|key|num|uid|code)($|_)|编号|編號/i, accept: (s) => s.unique, contentOnly: true },
 ]

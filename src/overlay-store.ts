@@ -13,13 +13,16 @@ import { BACKUP_FORMAT } from './layer-backup'
 import { readZip, writeZip, type ZipEntry } from './layer-zip'
 import { globalNoteEntries, setGlobalNote } from './notes-store'
 import { overlayNotePrefix, type OverlaySpec } from './overlay-types'
+import type { LookupPreset } from './retrieval-types'
 
 const DB_NAME = 'tavern-map-overlay'
-const DB_VERSION = 2
+const DB_VERSION = 3
 const SPEC_STORE = 'overlays'
 const FILE_STORE = 'files'
 /** Field settings remembered per set of columns (key: columnSignature). */
 const TEMPLATE_STORE = 'templates'
+/** Lookup presets (0.16.0): the user's own ones and edited copies of built-ins. */
+const PRESET_STORE = 'presets'
 export const OVERLAY_DATA_FILE = 'overlay.json'
 const PERSONAL_FILE = 'personal.json'
 const FILE_DIR = 'tavern-map-files/'
@@ -35,6 +38,7 @@ function openDatabase(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains(SPEC_STORE)) db.createObjectStore(SPEC_STORE, { keyPath: 'id' })
         if (!db.objectStoreNames.contains(FILE_STORE)) db.createObjectStore(FILE_STORE)
         if (!db.objectStoreNames.contains(TEMPLATE_STORE)) db.createObjectStore(TEMPLATE_STORE)
+        if (!db.objectStoreNames.contains(PRESET_STORE)) db.createObjectStore(PRESET_STORE, { keyPath: 'id' })
       }
       request.onsuccess = () => {
         const db = request.result
@@ -111,6 +115,26 @@ export async function saveFieldTemplate(signature: string, template: FieldTempla
   const db = await openDatabase()
   const transaction = db.transaction(TEMPLATE_STORE, 'readwrite')
   transaction.objectStore(TEMPLATE_STORE).put(template, signature)
+  await transactionDone(transaction)
+}
+
+export async function listStoredPresets(): Promise<LookupPreset[]> {
+  const db = await openDatabase()
+  return requestResult(db.transaction(PRESET_STORE).objectStore(PRESET_STORE).getAll() as IDBRequest<LookupPreset[]>)
+}
+
+export async function saveStoredPreset(preset: LookupPreset): Promise<void> {
+  const db = await openDatabase()
+  const transaction = db.transaction(PRESET_STORE, 'readwrite')
+  transaction.objectStore(PRESET_STORE).put(preset)
+  await transactionDone(transaction)
+}
+
+/** Deletes a user preset, or the edited copy of a built-in (= reset to default). */
+export async function deleteStoredPreset(id: string): Promise<void> {
+  const db = await openDatabase()
+  const transaction = db.transaction(PRESET_STORE, 'readwrite')
+  transaction.objectStore(PRESET_STORE).delete(id)
   await transactionDone(transaction)
 }
 

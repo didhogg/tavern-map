@@ -4,6 +4,7 @@
  * only records how to read the data (which column is what, how to draw it).
  */
 import type { Geometry } from 'geojson'
+import type { LookupPick } from './retrieval-types'
 
 /**
  * Decimal years (astronomical numbering: 0 = 1 BCE). `end` is exclusive. `approx` marks an
@@ -50,6 +51,8 @@ export type OverlayFieldMap = {
   weight?: string
   /** Stable record id (online sources need it to fetch one full record). */
   id?: string
+  /** Wikidata id (Q123 or an entity URL) or Wikipedia link of each record, used by the lookup tab. */
+  wikidata?: string
 }
 
 /** `type` is the format id from the registry (overlay-formats.ts); `part` picks one layer
@@ -65,7 +68,20 @@ export type OverlaySocrataSource = {
   appToken?: string
 }
 export type OverlayGeoJSONUrlSource = { kind: 'geojson-url'; template: string }
-export type OverlaySource = OverlayFileSource | OverlaySocrataSource | OverlayGeoJSONUrlSource
+/**
+ * A lookup result kept as a layer (0.16.0): the query with the clicked entry already bound;
+ * `vars` are re-bound for each request from the view / time window. No data is stored.
+ */
+export type OverlayWikidataQuerySource = {
+  kind: 'wikidata-query'
+  query: string
+  vars: Record<string, 'view.sw' | 'view.ne' | 'time.from' | 'time.to'>
+  /** Column holding the WKT point of each row. */
+  point: string
+  /** Name of the preset the query came from. */
+  preset: string
+}
+export type OverlaySource = OverlayFileSource | OverlaySocrataSource | OverlayGeoJSONUrlSource | OverlayWikidataQuerySource
 export type OverlaySourceKind = OverlaySource['kind']
 
 export type OverlayDisplayMode = 'point' | 'heat' | 'shape'
@@ -173,10 +189,13 @@ export type OverlayPrefs = {
   defaultAI: boolean
   cursor?: OverlayCursor
   picks: OverlayPick[]
+  /** Lookup tab (0.16.0): the selected preset, and lookup results picked for the AI. */
+  lookupPreset?: string
+  lookupPicks: LookupPick[]
 }
 
 export const DEFAULT_OVERLAY_PREFS: OverlayPrefs = {
-  showAll: true, aiAll: true, baseShow: true, baseAI: true, defaultShow: true, defaultAI: true, picks: [],
+  showAll: true, aiAll: true, baseShow: true, baseAI: true, defaultShow: true, defaultAI: true, picks: [], lookupPicks: [],
 }
 
 export const DEFAULT_OVERLAY_DISPLAY: OverlayDisplay = {
@@ -188,7 +207,7 @@ export const DEFAULT_OVERLAY_DISPLAY: OverlayDisplay = {
 }
 
 export function normalizeOverlayPrefs(value: unknown): OverlayPrefs {
-  if (!value || typeof value !== 'object') return { ...DEFAULT_OVERLAY_PREFS, picks: [] }
+  if (!value || typeof value !== 'object') return { ...DEFAULT_OVERLAY_PREFS, picks: [], lookupPicks: [] }
   const raw = value as Partial<OverlayPrefs> & { view?: unknown; ai?: unknown }
   // 0.12.0 stored three-way modes; map them onto the independent switches.
   const legacyView = raw.view === 'only' || raw.view === 'hidden' || raw.view === 'both' ? raw.view : undefined
@@ -207,6 +226,11 @@ export function normalizeOverlayPrefs(value: unknown): OverlayPrefs {
         !!pick && typeof pick.layerId === 'string' && typeof pick.key === 'string' && !!pick.props && typeof pick.props === 'object')
         .map((pick) => ({ ...pick, label: typeof pick.label === 'string' ? pick.label : pick.key }))
     : []
+  const lookupPicks = Array.isArray(raw.lookupPicks)
+    ? raw.lookupPicks.filter((pick): pick is LookupPick =>
+        !!pick && typeof pick.key === 'string' && typeof pick.preset === 'string' && typeof pick.target === 'string'
+        && Array.isArray(pick.lines) && pick.lines.every((line: unknown) => typeof line === 'string'))
+    : []
   return {
     showAll: flag(raw.showAll, legacyView !== 'hidden'),
     aiAll: flag(raw.aiAll, legacyAI !== 'none'),
@@ -216,6 +240,8 @@ export function normalizeOverlayPrefs(value: unknown): OverlayPrefs {
     defaultAI: flag(raw.defaultAI, true),
     ...(cursor ? { cursor } : {}),
     picks,
+    ...(typeof raw.lookupPreset === 'string' ? { lookupPreset: raw.lookupPreset } : {}),
+    lookupPicks,
   }
 }
 

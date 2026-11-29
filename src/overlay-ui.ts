@@ -23,7 +23,7 @@ import { pointsWithin, recordsInWindow, type LatLng } from './overlay-query'
 import { readOverlayFile, readOverlayParts, tableRecords, type ParsedTable } from './overlay-read'
 import { acceptedExtensions, detectFormat, isShapefilePart, shapefileGroups, zippedFormat } from './overlay-formats'
 import { OverlayRenderer } from './overlay-render'
-import { onlineAdapter, SOURCE_KINDS, type NearbyResult } from './overlay-sources'
+import { lookupRecordTime, onlineAdapter, SOURCE_KINDS, type NearbyResult } from './overlay-sources'
 import {
   deleteOverlay,
   exportOverlay,
@@ -38,6 +38,7 @@ import {
   saveOverlays,
 } from './overlay-store'
 import {
+  autoRange,
   cursorLabel,
   cursorSpan,
   daysInMonth,
@@ -57,6 +58,7 @@ import {
   type OverlayTimeStep,
 } from './overlay-time'
 import {
+  DEFAULT_OVERLAY_DISPLAY,
   overlayNoteKey,
   type OverlayCursor,
   type OverlayDisplayMode,
@@ -67,6 +69,10 @@ import {
 } from './overlay-types'
 import type { RealRouteDraft } from './types'
 import { legPath } from './real-itinerary'
+import { recordTarget } from './retrieval-identify'
+import { lookupLines } from './retrieval-run'
+import type { LookupTarget } from './retrieval-types'
+import type { LookupLayerDraft } from './retrieval-ui'
 
 export type OverlayHost = {
   map(): MapLibreMap | null
@@ -94,6 +100,8 @@ export type OverlayHost = {
   /** The itinerary shelf uses the bottom floating area. */
   routeShelfOpen(): boolean
   closeRouteShelf(): void
+  /** The time-bar window changed (the lookup tab follows it). */
+  timeChanged?(): void
 }
 
 /** Overlay parts of the AI block, placed by the real-map context builder. */
@@ -283,6 +291,53 @@ export class OverlayController {
     return true
   }
 
+  /** Every overlay record under a click, as lookup targets (topmost first). */
+  targetsAt(event: MapMouseEvent): LookupTarget[] {
+    const click = event.lngLat.wrap()
+    return this.renderer.hits(event.point).flatMap(({ layerId, key }) => {
+      const spec = this.spec(layerId)
+      const record = spec ? this.allRecords(spec).find((item) => item.key === key) : undefined
+      return spec && record ? [recordTarget(spec, record, { lat: click.lat, lng: click.lng })] : []
+    })
+  }
+
+  /** The time-bar window while a timed overlay is shown. */
+  timelineWindow(): OverlayTimeSpan | undefined {
+    return this.timeState()?.window
+  }
+
+  /** Keep a lookup result as an online layer (source "Wikidata 查询"). */
+  async addLookupLayer(draft: LookupLayerDraft): Promise<void> {
+    const prefs = this.prefs()
+    const now = Date.now()
+    const timed = !!draft.fields.time
+    const time = { mode: 'range' as const, undated: 'show' as const }
+    const spans = timed ? draft.rows.flatMap((row) => lookupRecordTime({ fields: draft.fields, time }, row) ?? []) : []
+    // Open spans (still existing) reach the present: the time bar runs up to this year.
+    const thisYear = new Date().getFullYear() + 1
+    const range = autoRange(spans.map((span) => (Number.isFinite(span.end) ? span : { start: span.start, end: Math.max(thisYear, span.start + 1) })))?.range
+    const spec: OverlaySpec = {
+      id: newOverlayId(),
+      name: draft.name,
+      source: draft.source,
+      columns: draft.columns,
+      fields: draft.fields,
+      ...(draft.fields.name ? { titleColumns: [draft.fields.name] } : {}),
+      display: { ...DEFAULT_OVERLAY_DISPLAY, mode: 'point', minZoom: 4, perTileLimit: 1000, labels: true },
+      ...(timed && range ? { timeRange: range, time } : { time: { mode: 'none' } }),
+      visible: true,
+      ai: prefs.defaultAI,
+      order: this.nextOrder(),
+      createdAt: now,
+      updatedAt: now,
+    }
+    await saveOverlay(spec)
+    this.specs.push(spec)
+    this.ensureLoader(spec)
+    this.afterAdd(spec)
+    this.host.toast(`已新建叠加层“${spec.name}”`)
+  }
+
   destroy(): void {
     this.nearbyAbort.abort()
     if (this.nearbyTimer !== undefined) window.clearTimeout(this.nearbyTimer)
@@ -326,6 +381,7 @@ export class OverlayController {
     }
     const loader = new OverlayTileLoader({
       minZoom: spec.display.minZoom,
+      maxLevel: onlineAdapter(spec)?.maxTileLevel?.(spec),
       fetchTile: (_tile, bbox, signal) => {
         const current = this.spec(spec.id)!
         return onlineAdapter(current)!.fetchTile(current, {
@@ -387,6 +443,7 @@ export class OverlayController {
       this.drawAll()
       this.refreshOnline()
       this.host.changed()
+      this.host.timeChanged?.()
     }
     this.renderTime()
     this.renderPanel()
@@ -470,7 +527,7 @@ export class OverlayController {
     return {
       nearby: overlayNearbyLines(layers, this.host.position(), this.host.radiusM(), limits, timeLabel),
       leg: (plan, index) => overlayLegLines(layers, legPath(plan, index), this.host.corridorM(), limits),
-      tail: overlayPickLines(picks),
+      tail: [...overlayPickLines(picks), ...lookupLines(prefs.lookupPicks)],
     }
   }
 
@@ -1005,6 +1062,9 @@ export class OverlayController {
       if (!table) { this.host.toast('原文件还没读完'); return }
       next = await fileFieldsDialog(this.dialogHost(), { table, fileName: spec.source.fileName, bytes: spec.source.bytes, spec })
       if (next) this.fileRecords.set(spec.id, tableRecords(table, next.fields, next.time))
+    } else if (spec.source.kind === 'wikidata-query') {
+      this.host.toast('这层来自检索结果：查询内容在检索预设里改；显示、时间、标题在这层的设置里改')
+      return
     } else {
       next = await onlineDialog(this.dialogHost(), spec)
       if (next) this.loaders.get(spec.id)?.reset()
