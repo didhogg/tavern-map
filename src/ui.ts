@@ -1197,6 +1197,7 @@ export class MapUI {
     })
     map.on('click', (event) => this.clickRealMap(event))
     map.on('move', () => this.updateRouteWidthHandle())
+    map.on('sourcedata', (event) => this.overlay?.onSourceData(event))
     map.on('moveend', () => {
       const current = this.map
       if (current && !this.panelEl.hidden) { this.overlay?.onMoveEnd(); this.lookup?.geometryChanged() }

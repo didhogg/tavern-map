@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { register } from 'node:module'
+import { featureFilter } from '@maplibre/maplibre-gl-style-spec'
 
 register(
   'data:text/javascript,' +
@@ -17,6 +18,7 @@ const { detectFields, pointOf, isEmptyValue } = await import('../src/overlay-det
 const { parseCsvText, parseGeoJsonText, tableRecords } = await import('../src/overlay-read.ts')
 const { OverlayTileLoader, tilesForView } = await import('../src/overlay-loader.ts')
 const sources = await import('../src/overlay-sources.ts')
+const { ohmTileFilter, ohmTileRecord } = await import('../src/overlay-ohm-tiles.ts')
 const query = await import('../src/overlay-query.ts')
 const store = await import('../src/overlay-store.ts')
 const { DEFAULT_OVERLAY_DISPLAY, overlayNoteKey } = await import('../src/overlay-types.ts')
@@ -387,4 +389,31 @@ test('the online overlay loader prunes tiles outside a narrow view crossing the 
   const { tiles } = tilesForView([-0.002, 51.49, 0.002, 51.51], 14)
   assert.ok(tiles.length >= 2 && tiles.length <= 8)
   assert.ok(tiles.every((tile) => tile[2] === 14))
+})
+
+test('the OpenHistoricalMap overview uses the selected date window and undated setting', () => {
+  const layer = spec({ source: { kind: 'openhistoricalmap' }, time: { mode: 'range', undated: 'hide' } })
+  const matches = (window, properties) => featureFilter(ohmTileFilter(layer, window), 'layers[0].filter')
+    .filter({ zoom: 8 }, { type: 1, properties })
+  const city = { name: '順天府', start_decdate: 1403.00137, end_decdate: 1421.99863 }
+  assert.ok(matches({ start: 1400, end: 1450 }, city))
+  assert.ok(!matches(time.calendarSpan(1400), city))
+  assert.ok(!matches(time.calendarSpan(1422), city))
+  assert.ok(matches(time.calendarSpan(1422), { start_decdate: 1403.00137 }))
+  assert.ok(!matches(undefined, { name: '年代未知' }))
+  layer.time.undated = 'show'
+  assert.ok(matches(time.calendarSpan(1400), { name: '年代未知' }))
+  assert.ok(!matches(time.calendarSpan(1400), { type: 'motorway' }))
+})
+
+test('the OpenHistoricalMap overview opens a tile record without guessing centroid element types', () => {
+  const point = { type: 'Feature', geometry: { type: 'Point', coordinates: [116.4, 39.9] },
+    properties: { osm_id: 2099817340, name_zh: '顺天府', name: '順天府', start_decdate: 1403.00137 } }
+  const city = ohmTileRecord(point, 'place_points_centroids')
+  assert.equal(city.props.name, '顺天府')
+  assert.equal(city.props.source_url, undefined)
+  assert.equal(city.time.end, Infinity)
+  const relation = ohmTileRecord({ ...point, properties: { ...point.properties, osm_id: -2964895 } }, 'land_ohm_centroids')
+  assert.equal(relation.key, 'relation/2964895')
+  assert.equal(relation.props.source_url, 'https://www.openhistoricalmap.org/relation/2964895')
 })

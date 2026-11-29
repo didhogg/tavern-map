@@ -426,7 +426,7 @@ export function onlineDialog(host: HTMLElement, spec?: OverlaySpec, options: {
         `<label>${label}<select data-ov-field="${field}">${columnOptions(list.length ? list : columns, fields[field], samples, '（不用）', state.meta)}</select></label>`
       dialog.body.innerHTML = `
         ${!spec ? `<div class="tm-ov-row"><button type="button" class="tm-primary" data-ov-add-ohm>加入 OpenHistoricalMap</button>
-          <span class="tm-ov-muted">历史地点、道路和区域 · 放大后按视野加载</span></div>` : ''}
+          <span class="tm-ov-muted">按视野显示历史区域、道路和地点 · 放大加载详细资料</span></div>` : ''}
         <div class="tm-ov-row">类型
           <label class="tm-ov-pill"><input type="radio" name="ov-kind" value="socrata"${kind === 'socrata' ? ' checked' : ''}${spec ? ' disabled' : ''}> Socrata 数据集</label>
           <label class="tm-ov-pill"><input type="radio" name="ov-kind" value="geojson-url"${kind === 'geojson-url' ? ' checked' : ''}${spec ? ' disabled' : ''}> 通用 GeoJSON 网址</label>

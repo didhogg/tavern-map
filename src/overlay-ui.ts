@@ -3,7 +3,7 @@
  * overlay has two independent switches), the map time bar, record details in the right-hand inspector, and the overlay lines for the AI
  * block. Data work is delegated to overlay-read / -sources / -loader / -query / -context.
  */
-import type { Map as MapLibreMap, MapMouseEvent } from 'maplibre-gl'
+import type { Map as MapLibreMap, MapMouseEvent, MapSourceDataEvent } from 'maplibre-gl'
 import { download } from './layer-backup-ui'
 import { readZip, writeZip } from './layer-zip'
 import { globalNote, setGlobalNote } from './notes-store'
@@ -21,7 +21,7 @@ import { OverlayTileLoader, type LoaderStatus } from './overlay-loader'
 import { geometryDistance, geometryIntersectsBox, pointsWithin, recordsInWindow, type LatLng } from './overlay-query'
 import { readOverlayFile, readOverlayParts, tableRecords, type ParsedTable } from './overlay-read'
 import { acceptedExtensions, detectFormat, isShapefilePart, shapefileGroups, zippedFormat } from './overlay-formats'
-import { OverlayRenderer } from './overlay-render'
+import { ohmSourceId, OverlayRenderer } from './overlay-render'
 import { lookupRecordTime, onlineAdapter, SOURCE_KINDS, type NearbyResult } from './overlay-sources'
 import {
   deleteOverlay,
@@ -288,12 +288,19 @@ export class OverlayController {
     this.refreshOnline()
   }
 
+  onSourceData(event: MapSourceDataEvent): void {
+    if (event.sourceDataType !== 'content' || !event.isSourceLoaded) return
+    if (!this.specs.some((spec) => spec.source.kind === 'openhistoricalmap' && ohmSourceId(spec.id) === event.sourceId)) return
+    this.lookupRevision++
+    this.host.timeChanged?.()
+  }
+
   /** A click on the map: open an overlay record if one is under the pointer. */
   clickMap(event: MapMouseEvent): boolean {
     const hit = this.renderer.hit(event.point)
     if (!hit) return false
     const point = event.lngLat.wrap()
-    void this.openRecord(hit.layerId, hit.key, { lat: point.lat, lng: point.lng })
+    void this.openRecord(hit.layerId, hit.key, { lat: point.lat, lng: point.lng }, hit.record)
     return true
   }
 
@@ -315,11 +322,15 @@ export class OverlayController {
     if (!this.prefs().showAll) return entries
     for (const spec of this.specs) {
       if (!spec.visible) continue
-      for (const record of recordsInWindow(spec, this.allRecords(spec), undefined)) {
-        if (!record.geometry) continue
+      const records = this.allRecords(spec)
+      const overview = spec.source.kind === 'openhistoricalmap' ? this.renderer.ohmRecords(spec.id) : []
+      const seen = new Set<string>()
+      for (const record of recordsInWindow(spec, [...records, ...overview], undefined)) {
+        if (!record.geometry || seen.has(record.key)) continue
         if (area.kind === 'view' && !geometryIntersectsBox(record.geometry, area)) continue
         const dist = geometryDistance(record.geometry, center)
         if (area.kind === 'circle' && dist > area.radiusM) continue
+        seen.add(record.key)
         const target = this.lookupTarget(spec, record, center)
         const category = spec.fields.category ? String(record.props[spec.fields.category] ?? '').trim() : ''
         const shape = /Polygon/.test(record.geometry.type) ? '区域' : /LineString/.test(record.geometry.type) ? '道路' : '地点'
@@ -480,7 +491,9 @@ export class OverlayController {
       },
       onUpdate: (_records, status) => {
         this.lookupRevision++
-        this.loadStatus.set(spec.id, loaderText(status))
+        const overview = spec.source.kind === 'openhistoricalmap'
+        this.loadStatus.set(spec.id, overview && status.state === 'zoom'
+          ? `历史瓦片 · 放大到 ${status.minZoom} 级加载详细资料` : loaderText(status))
         this.draw(spec.id)
         this.renderMeta(spec.id)
         this.host.timeChanged?.()
@@ -549,7 +562,13 @@ export class OverlayController {
   private draw(id: string): void {
     const spec = this.spec(id)
     if (!spec) return
-    this.renderer.render(spec, this.shownRecords(spec), spec.visible && this.prefs().showAll)
+    const time = this.timelineWindow()
+    const records = this.shownRecords(spec, time)
+    const bounds = spec.source.kind === 'openhistoricalmap' && this.loaders.get(id)?.status().state === 'ready'
+      ? this.host.map()?.getBounds() : undefined
+    const box = bounds && { west: bounds.getWest(), east: bounds.getEast(), south: bounds.getSouth(), north: bounds.getNorth() }
+    const detailReady = !!box && records.some(({ geometry }) => geometry && geometryIntersectsBox(geometry, box))
+    this.renderer.render(spec, records, spec.visible && this.prefs().showAll, time, detailReady)
   }
 
   private drawAll(): void {
@@ -1345,9 +1364,10 @@ export class OverlayController {
 
   // ── record card ────────────────────────────────────────────────────────────
 
-  private async openRecord(layerId: string, key: string, at?: LatLng): Promise<void> {
+  private async openRecord(layerId: string, key: string, at?: LatLng, overview?: OverlayRecord): Promise<void> {
     const spec = this.spec(layerId)
-    const record = spec ? this.allRecords(spec).find((item) => item.key === key) : undefined
+    const record = spec ? this.allRecords(spec).find((item) => item.key === key) ?? overview
+      ?? (spec.source.kind === 'openhistoricalmap' ? this.renderer.ohmRecords(spec.id).find((item) => item.key === key) : undefined) : undefined
     if (!spec || !record) return
     this.showDetail({ layerId, record, at })
   }
