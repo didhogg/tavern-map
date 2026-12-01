@@ -95,9 +95,9 @@ test('nearby: one section per layer, its own limit, names from the field setting
   const records = tableRecords(table, layer.fields)
   const online = spec({ id: 'o', name: 'Parks online', source: { kind: 'socrata', domain: 'x', datasetId: 'abcd-1234', pointColumn: 'p' }, fields: { category: 'c' } })
   const lines = overlayNearbyLines([
-    { spec: layer, records, online: false },
+    { spec: layer, records, online: false, timeLabel: '2022' },
     { spec: online, records: [], online: true, nearby: 'unavailable' },
-  ], { lat: 40.75, lng: -73.94 }, 250, { nearbyMax: 5, routeMax: 8 }, '2022')
+  ], { lat: 40.75, lng: -73.94 }, 250, { nearbyMax: 5, routeMax: 8 })
   const text = lines.join('\n')
   assert.match(text, /\[Overlay: Cafés · 2022\] within 250m: 3 records/)
   assert.match(text, /by 种类: espresso 2 · tea 1/)
@@ -105,6 +105,16 @@ test('nearby: one section per layer, its own limit, names from the field setting
   assert.match(text, /\[Overlay: Parks online\] within 250m: \(online data unavailable\)/)
   const none = overlayNearbyLines([{ spec: layer, records, online: false }], null, 250, { nearbyMax: 5, routeMax: 8 })
   assert.match(none[0], /no position set/)
+})
+
+test('nearby sections label each overlay with its own selected date', () => {
+  const layers = [
+    { spec: spec({ name: 'Old roads', fields: { time: 'year' } }), records: [], online: false, timeLabel: '1600' },
+    { spec: spec({ name: 'Modern roads', fields: { time: 'year' } }), records: [], online: false, timeLabel: '2024' },
+  ]
+  const text = overlayNearbyLines(layers, null, 250, { nearbyMax: 5, routeMax: 8 }).join('\n')
+  assert.match(text, /\[Overlay: Old roads · 1600\]/)
+  assert.match(text, /\[Overlay: Modern roads · 2024\]/)
 })
 
 test('itinerary: records inside a leg corridor are listed under that leg', async () => {
@@ -146,6 +156,8 @@ test('settings: 0.12.0 three-way modes become the independent switches', () => {
   assert.equal(kept.defaultAI, false)
   assert.deepEqual(kept.cursor, { year: -43 })
   assert.equal(kept.picks.length, 1)
+  const dates = normalizeOverlayPrefs({ layerCursors: { a: { year: 1600 }, b: { year: 2024, month: 2 }, bad: { year: 'late' } } })
+  assert.deepEqual(dates.layerCursors, { a: { year: 1600 }, b: { year: 2024, month: 2 } })
 })
 
 test('route crossing a historical area or line uses the geometry, even when neither stop is inside', () => {

@@ -288,10 +288,12 @@ export function fileFieldsDialog(host: HTMLElement, options: {
       const noTime = hasTime && time.mode !== 'fixed' ? records.length - spans.length : 0
       const [from, to] = range ? rangeInputs(range) : ['', '']
       const mode = (dialog.body.querySelector<HTMLInputElement>('input[name=ov-mode]:checked')?.value as OverlayDisplayMode | undefined)
-        ?? options.spec?.display.mode ?? (geo && records.some((r) => r.geometry && r.geometry.type !== 'Point') ? 'shape' : DEFAULT_OVERLAY_DISPLAY.mode)
+        ?? options.spec?.display.mode ?? (geo && records.some((r) => r.geometry && r.geometry.type !== 'Point') ? 'shape'
+          : table.hoi4Map ? 'point' : DEFAULT_OVERLAY_DISPLAY.mode)
       const name = dialog.body.querySelector<HTMLInputElement>('[data-ov-name]')?.value ?? options.spec?.name ?? options.layerName ?? options.fileName.replace(/\.[^.]+$/, '')
       dialog.body.innerHTML = `
         <p class="tm-ov-muted">文件 ${esc(options.fileName)} · ${records.length.toLocaleString()} 行 · ${table.columns.length} 列${table.errors.length ? ` · ${table.errors.length} 处读取提示` : ''}</p>
+        ${table.hoi4Map ? `<p>钢铁雄心 IV 州地图 · ${esc(table.hoi4Map.mapId)} · ${esc(table.hoi4Map.source)}</p>` : ''}
         ${geo ? `<p>位置：用文件自带的几何 · ${located.toLocaleString()} 行可用 · ${(records.length - located).toLocaleString()} 行没有几何</p>` : `
         <div class="tm-ov-grid">
           ${FIELD_LABELS.slice(0, 3).map(([field, label]) => `<label>${label}<select data-ov-field="${field}">${columnOptions(table.columns, fields[field], samples, '（不用）', state.meta)}</select></label>`).join('')}
@@ -353,6 +355,7 @@ export function fileFieldsDialog(host: HTMLElement, options: {
         id: base?.id ?? newOverlayId(),
         name,
         source: base?.source ?? { kind: 'file', fileName: options.fileName, type: table.format ?? table.type, bytes: options.bytes, ...(table.part ? { part: table.part } : {}) },
+        ...(table.hoi4Map ? { hoi4Map: table.hoi4Map } : {}),
         columns: table.columns,
         fields: Object.fromEntries(Object.entries(fields).filter(([, value]) => value)) as OverlayFieldMap,
         fieldMeta: state.meta,

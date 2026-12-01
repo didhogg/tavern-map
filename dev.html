@@ -242,6 +242,16 @@
 
     <div id="dev-shell">
       <aside id="dev-side">
+        <h2>HOI4 模拟战役</h2>
+        <p>打开现实地图 → 游戏监听 → 连接模拟战役。下面可推送游戏帧。</p>
+        <div class="dev-actions" id="dev-hoi4-controls">
+          <button type="button" data-hoi4-demo="reset">开始演示</button>
+          <button type="button" data-hoi4-demo="next">下一帧</button>
+          <button type="button" data-hoi4-demo="rewind">模拟回档</button>
+          <button type="button" data-hoi4-demo="offline">切换断线</button>
+        </div>
+        <output id="dev-hoi4-status">等待操作</output>
+
         <h2>Extension settings</h2>
         <p>
           这是独立的浏览器测试页。地图、周边、Wikipedia、星标与 prompt 注入都可以在这里验证；
@@ -324,10 +334,16 @@
         eventTypes: {
           CHAT_CHANGED: 'chat_id_changed',
           GENERATION_STARTED: 'generation_started',
+          GENERATION_AFTER_COMMANDS: 'generation_after_commands',
+          GENERATION_ENDED: 'generation_ended',
+          GENERATION_STOPPED: 'generation_stopped',
         },
         event_types: {
           CHAT_CHANGED: 'chat_id_changed',
           GENERATION_STARTED: 'generation_started',
+          GENERATION_AFTER_COMMANDS: 'generation_after_commands',
+          GENERATION_ENDED: 'generation_ended',
+          GENERATION_STOPPED: 'generation_stopped',
         },
         extensionSettings,
         chatMetadata: currentChatMetadata,
@@ -374,6 +390,19 @@
       document.getElementById('dev-log-state').addEventListener('click', () => {
         console.info('[dev] chatMetadata', structuredClone(currentChatMetadata))
         console.info('[dev] extensionSettings', structuredClone(extensionSettings))
+      })
+      document.getElementById('dev-hoi4-controls').addEventListener('click', async (event) => {
+        const action = event.target.closest('[data-hoi4-demo]')?.dataset.hoi4Demo
+        if (!action) return
+        const status = document.getElementById('dev-hoi4-status')
+        try {
+          const res = await fetch('/__tm_hoi4_demo/control?' + new URLSearchParams({ action }), { method: 'POST' })
+          if (!res.ok) throw new Error('模拟服务未响应')
+          const data = await res.json()
+          status.textContent = '战役 ' + data.branch + ' · 第 ' + data.step + ' 帧 · ' + (data.offline ? '断线' : '在线')
+        } catch (error) {
+          status.textContent = error.message
+        }
       })
     </script>
 

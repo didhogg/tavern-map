@@ -1,6 +1,8 @@
 import { defineConfig } from 'vite'
+import { hoi4DemoPlugin } from './dev/hoi4-demo.ts'
 
 export default defineConfig({
+  plugins: [hoi4DemoPlugin()],
   resolve: {
     // Optional decoder pulled in by flatgeobuf for .fgb.zst only; see src/stubs/zstd-wasm.ts.
     alias: { '@bokuweb/zstd-wasm': new URL('./src/stubs/zstd-wasm.ts', import.meta.url).pathname },

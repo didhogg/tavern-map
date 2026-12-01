@@ -23,6 +23,8 @@ export type OverlayLayerContext = {
   records: OverlayRecord[]
   around?: OverlayRecord[]
   online: boolean
+  timeLabel?: string
+  window?: OverlayTimeSpan
   /** Service-side counts around me (online layers). */
   nearby?: NearbyResult | 'loading' | 'unavailable'
 }
@@ -54,10 +56,10 @@ function categoryLine(spec: OverlaySpec, counts: Array<[string, number]>, indent
 }
 
 /** Sections that go right after the real map's nearby places. */
-export function overlayNearbyLines(layers: OverlayLayerContext[], center: LatLng | null, radiusM: number, limits: OverlayLimits, timeLabel?: string, window?: OverlayTimeSpan): string[] {
+export function overlayNearbyLines(layers: OverlayLayerContext[], center: LatLng | null, radiusM: number, limits: OverlayLimits): string[] {
   const lines: string[] = []
   for (const layer of layers) {
-    const { spec } = layer
+    const { spec, timeLabel, window } = layer
     const records = layer.around ?? layer.records
     const head = header(spec, timeLabel)
     if (!center) { lines.push(`${head} ${records.length} records shown (no position set)`); continue }
@@ -109,7 +111,7 @@ export function overlayNearbyLines(layers: OverlayLayerContext[], center: LatLng
 export function overlayLegLines(layers: OverlayLayerContext[], path: Array<[number, number]>, corridorM: number, limits: OverlayLimits): string[] {
   if (path.length < 2) return []
   const lines: string[] = []
-  for (const { spec, records } of layers) {
+  for (const { spec, records, timeLabel } of layers) {
     const points: RoutePoi[] = records.flatMap((record) => {
       const geometry = record.geometry
       if (geometry?.type !== 'Point') return []
@@ -121,7 +123,7 @@ export function overlayLegLines(layers: OverlayLayerContext[], path: Array<[numb
     const max = spec.display.routeMax ?? limits.routeMax
     const byKey = new Map(records.map((record) => [record.key, record]))
     if (along.length) {
-      lines.push(`   ${header(spec)} along this leg: ${along.length} records`)
+      lines.push(`   ${header(spec, timeLabel)} along this leg: ${along.length} records`)
       const byCategory = categoryLine(spec, countBy(along.map((item) => byKey.get(item.id)!), spec.fields.category), '     ')
       if (byCategory) lines.push(byCategory)
       for (const item of along.slice(0, max)) {

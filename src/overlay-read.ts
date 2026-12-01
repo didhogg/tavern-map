@@ -7,6 +7,7 @@
 import Papa from 'papaparse'
 import type { Feature, Geometry } from 'geojson'
 import { pointOf } from './overlay-detect'
+import { readHoi4MapIdentity, type Hoi4MapIdentity } from './hoi4-map'
 import { detectFormat, flattenProps, formatById } from './overlay-formats'
 import { recordTimeFor } from './overlay-time'
 import type { OverlayFieldMap, OverlayRecord, OverlayTimeConfig } from './overlay-types'
@@ -22,6 +23,7 @@ export type ParsedTable = {
   rows: Array<Record<string, unknown>>
   /** GeoJSON only: the geometry of each row. */
   geometries?: Array<Geometry | null>
+  hoi4Map?: Hoi4MapIdentity
   /** Papa Parse row errors (kept for the preview; the rows are still read). */
   errors: string[]
 }
@@ -82,6 +84,7 @@ export function featuresTable(features: Feature[], extra: Pick<ParsedTable, 'for
 
 export function parseGeoJsonText(text: string): ParsedTable {
   const data = JSON.parse(text) as unknown
+  const hoi4Map = readHoi4MapIdentity(data)
   const features: Feature[] = Array.isArray(data)
     ? (data as Feature[])
     : (data as { type?: string }).type === 'FeatureCollection'
@@ -90,7 +93,7 @@ export function parseGeoJsonText(text: string): ParsedTable {
         ? [data as Feature]
         : []
   if (!features.length && !(data as { type?: string }).type) throw new Error('不是 GeoJSON：没有 FeatureCollection / Feature')
-  return featuresTable(features, { format: 'geojson' })
+  return { ...featuresTable(features, { format: 'geojson' }), ...(hoi4Map ? { hoi4Map } : {}) }
 }
 
 export type FileReadOptions = ReadOptions & {

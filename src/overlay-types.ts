@@ -5,6 +5,7 @@
  */
 import type { Geometry } from 'geojson'
 import type { LookupPick } from './retrieval-types'
+import type { Hoi4MapIdentity } from './hoi4-map'
 
 /**
  * Decimal years (astronomical numbering: 0 = 1 BCE). `end` is exclusive. `approx` marks an
@@ -126,6 +127,7 @@ export type OverlaySpec = {
   id: string
   name: string
   source: OverlaySource
+  hoi4Map?: Hoi4MapIdentity
   /** Column names in source order. */
   columns: string[]
   fields: OverlayFieldMap
@@ -191,7 +193,9 @@ export type OverlayPrefs = {
   /** Switches a newly added overlay starts with. */
   defaultShow: boolean
   defaultAI: boolean
+  /** Older installations saved one shared date. Retain it for settings compatibility. */
   cursor?: OverlayCursor
+  layerCursors?: Record<string, OverlayCursor>
   picks: OverlayPick[]
   /** Lookup tab (0.16.0): the selected preset, and lookup results picked for the AI. */
   lookupPreset?: string
@@ -218,14 +222,19 @@ export function normalizeOverlayPrefs(value: unknown): OverlayPrefs {
   const legacyView = raw.view === 'only' || raw.view === 'hidden' || raw.view === 'both' ? raw.view : undefined
   const legacyAI = raw.ai === 'only' || raw.ai === 'none' || raw.ai === 'both' ? raw.ai : undefined
   const flag = (input: unknown, fallback: boolean) => (typeof input === 'boolean' ? input : fallback)
-  const cursor = raw.cursor && Number.isInteger(raw.cursor.year)
+  const normalizeCursor = (cursor: OverlayCursor | undefined) => cursor && Number.isInteger(cursor.year)
     ? {
-        year: raw.cursor.year,
-        ...(Number.isInteger(raw.cursor.month) && raw.cursor.month! >= 1 && raw.cursor.month! <= 12 ? { month: raw.cursor.month } : {}),
-        ...(Number.isInteger(raw.cursor.day) && raw.cursor.day! >= 1 && raw.cursor.day! <= 31 ? { day: raw.cursor.day } : {}),
-        ...(Number.isInteger(raw.cursor.span) && raw.cursor.span! > 1 ? { span: raw.cursor.span } : {}),
+        year: cursor.year,
+        ...(Number.isInteger(cursor.month) && cursor.month! >= 1 && cursor.month! <= 12 ? { month: cursor.month } : {}),
+        ...(Number.isInteger(cursor.day) && cursor.day! >= 1 && cursor.day! <= 31 ? { day: cursor.day } : {}),
+        ...(Number.isInteger(cursor.span) && cursor.span! > 1 ? { span: cursor.span } : {}),
       }
     : undefined
+  const cursor = normalizeCursor(raw.cursor)
+  const layerCursors = Object.fromEntries(Object.entries(raw.layerCursors ?? {}).flatMap(([id, saved]) => {
+    const selected = normalizeCursor(saved)
+    return selected ? [[id, selected]] : []
+  }))
   const picks = Array.isArray(raw.picks)
     ? raw.picks.filter((pick): pick is OverlayPick =>
         !!pick && typeof pick.layerId === 'string' && typeof pick.key === 'string' && !!pick.props && typeof pick.props === 'object')
@@ -244,6 +253,7 @@ export function normalizeOverlayPrefs(value: unknown): OverlayPrefs {
     defaultShow: flag(raw.defaultShow, true),
     defaultAI: flag(raw.defaultAI, true),
     ...(cursor ? { cursor } : {}),
+    ...(Object.keys(layerCursors).length ? { layerCursors } : {}),
     picks,
     ...(typeof raw.lookupPreset === 'string' ? { lookupPreset: raw.lookupPreset } : {}),
     lookupPicks,

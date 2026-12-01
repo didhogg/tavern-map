@@ -579,7 +579,7 @@ export class LookupPanel {
     const shown = this.time.mode === 'custom' ? this.time.span : lookupTime(preset, this.context())
     const fields = shown ? rangeInputs(shown) : ['', '']
     return `<div class="tm-ov-row tm-lookup-time"><label>时间 <select data-lookup-time>
-      ${option('preset', `跟随时间轴 · ${yearText(timeline ?? lookupTime(preset, this.context()))}`)}
+      ${option('preset', `${timeline ? '跟随叠加层' : '预设默认时间'} · ${yearText(lookupTime(preset, { timeline }))}`)}
       ${this.time.mode === 'layer' && !timeLayers?.some((layer) => layer.id === (this.time.mode === 'layer' ? this.time.id : '')) ? option(`layer:${this.time.id}`, `已保存的叠加层时段 · ${yearText(this.time.span ?? null)}`) : ''}
       ${(timeLayers ?? []).map((layer) => option(`layer:${layer.id}`, `${layer.name} · ${yearText(layer.span)}`)).join('')}
       ${option('none', '不限')}${option('custom', '自己填…')}</select></label>${this.timeNotice ? `<span role="status">${esc(this.timeNotice)}</span>` : ''}</div>

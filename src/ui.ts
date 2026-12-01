@@ -11,6 +11,8 @@ import { cacheGet, cachePut, wikiCacheKey, wikiFullCacheKey } from './cache'
 import { buildContext, estimateTokens, realPartAutomatic } from './context'
 import { overlayOnlyBlock } from './overlay-context'
 import { geometryDistance, geometryIntersectsBox } from './overlay-query'
+import { Hoi4Panel } from './hoi4-panel'
+import { Hoi4Reality } from './hoi4-reality'
 import { OverlayController } from './overlay-ui'
 import type { OverlayPrefs } from './overlay-types'
 import { buildLayerContext, buildMapContexts } from './layer-context'
@@ -522,6 +524,8 @@ export class MapUI {
   private readonly offs: Array<() => void> = []
   private layerUI: LayerMapUI | null = null
   private overlay: OverlayController | null = null
+  private hoi4: Hoi4Panel
+  private hoi4Reality: Hoi4Reality
   private lookup: LookupPanel | null = null
   private overlayEls: HTMLInputElement[] = []
   private overlayDetail: HTMLElement | null = null
@@ -564,6 +568,7 @@ export class MapUI {
   private starEl!: HTMLButtonElement
   private previewEl!: HTMLElement
   private previewTextEl!: HTMLElement
+  private previewHoi4Draft = false
   private tokenEstimateEl!: HTMLElement
   private savedCountEl!: HTMLElement
   private searchEl!: HTMLElement
@@ -641,6 +646,29 @@ export class MapUI {
     this.loadSharedWiki()
     this.restoreRealRoute()
     this.mount()
+    this.hoi4 = new Hoi4Panel({
+      context: () => this.liveContext(),
+      realityChanged: () => this.hoi4Reality?.changed(),
+      overlay: () => this.hoi4Reality.element,
+      positionObject: () => this.state.positionCleared ? undefined : this.hoi4Reality?.atPosition(this.state.center),
+      open: () => {
+        this.positionLookup += 1
+        this.closeWiki(false)
+        this.overlay?.closeCard()
+        this.renderList()
+      },
+      close: () => this.renderList(),
+      changed: () => this.sync(),
+      enabled: () => this.settings.enabled,
+      preview: () => this.preview(true),
+      notice: (message) => this.toast(message),
+    })
+    this.hoi4Reality = new Hoi4Reality({
+      map: () => this.mapStyleReady ? this.map : null,
+      identity: () => this.hoi4.sourceIdentity(),
+      open: (region) => this.hoi4.openRegion(region),
+      positionChanged: () => this.hoi4.positionChanged(),
+    })
     this.windowController = new LayerWindowController(
       this.panelEl,
       this.panelEl.querySelector('.tm-head') as HTMLElement,
@@ -764,6 +792,12 @@ export class MapUI {
     const eventTypes = this.ctx.eventTypes ?? this.ctx.event_types ?? {}
     this.on(eventTypes.CHAT_CHANGED ?? 'chat_id_changed', () => this.onChatChanged())
     this.on(eventTypes.GENERATION_STARTED ?? 'generation_started', () => this.sync())
+    this.on(eventTypes.GENERATION_AFTER_COMMANDS ?? 'generation_after_commands', async (type, _options, dryRun) => {
+      if (dryRun !== true) await this.hoi4.generationStarted(type === 'quiet')
+      this.sync()
+    })
+    this.on(eventTypes.GENERATION_ENDED ?? 'generation_ended', () => this.hoi4.generationEnded())
+    this.on(eventTypes.GENERATION_STOPPED ?? 'generation_stopped', () => this.hoi4.generationEnded())
     window.addEventListener('beforeunload', this.onUnload)
     document.addEventListener('keydown', this.onKeyDown)
     document.addEventListener('click', this.onDocumentClick)
@@ -948,6 +982,7 @@ export class MapUI {
     }
     const tab = target.closest<HTMLElement>('[data-tab]')?.dataset.tab
     if (tab === 'nearby' || tab === 'wiki' || tab === 'saved' || tab === 'lookup') {
+      this.hoi4.close(false)
       this.closeWiki(false)
       if (this.currentPlace) this.closePlace()
       this.overlay?.closeCard()
@@ -1212,6 +1247,7 @@ export class MapUI {
       this.drawActiveRoute()
       this.updatePoiSource()
       this.overlay?.onStyleLoad()
+      this.hoi4Reality.draw()
       this.lookup?.geometryChanged()
     })
     map.once('load', () => this.drawRadius())
@@ -1246,7 +1282,9 @@ export class MapUI {
       },
       toast: (text) => this.toast(text),
       flyTo: (lng, lat) => this.map?.flyTo({ center: [lng, lat], zoom: Math.max(this.map.getZoom(), 15) }),
+      openHoi4State: (identity, stateId) => this.hoi4.openMappedState(identity, stateId),
       openDetail: (element) => {
+        this.hoi4.close(false)
         this.closeWiki(false)
         this.overlayDetail = element
         this.currentPlace = null
@@ -1258,16 +1296,12 @@ export class MapUI {
         this.overlayDetail = null
         this.renderList()
       },
-      routeShelfOpen: () => this.routeShelfOpen,
-      closeRouteShelf: () => {
-        if (!this.routeShelfOpen) return
-        this.toggleRealRouteShelf()
-      },
       timeChanged: () => this.lookup?.timeChanged(),
       lookupDetail: (target) => this.lookup?.detail(target),
       lookupPicks: () => this.lookup?.aiPicks() ?? [],
     })
     this.overlay.mount()
+    query('#tm-dock-buttons .tm-ov-button')?.after(this.hoi4.button)
     void this.overlay.start()
     this.lookup = new LookupPanel({
       langs: () => [...new Set([this.settings.wikiDisplayLang, ...this.settings.wikiLangs].filter((lang): lang is NonNullable<typeof lang> => !!lang))],
@@ -1276,7 +1310,7 @@ export class MapUI {
       context: () => {
         const bounds = this.map?.getBounds()
         return {
-          timeline: this.overlay?.timelineWindow(),
+          timeline: this.overlay?.lookupTimeWindow(),
           timeLayers: this.overlay?.lookupTimeLayers(),
           view: bounds ? [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()] : undefined,
           position: this.state.positionCleared ? null : { lat: this.state.center.lat, lng: this.state.center.lng },
@@ -1535,6 +1569,7 @@ export class MapUI {
     this.positionLookup += 1
     this.state.positionCleared = false
     this.state.center = { lat, lng }
+    this.hoi4.positionChanged()
     this.state.centerUpdatedAt = Date.now()
     this.state.zoom = this.map?.getZoom() ?? this.state.zoom
     this.state.place = place
@@ -1559,6 +1594,7 @@ export class MapUI {
     this.poiSeq += 1
     if (this.refreshTimer !== undefined) window.clearTimeout(this.refreshTimer)
     this.state.positionCleared = true
+    this.hoi4.positionChanged()
     this.state.place = undefined
     this.state.nearby = []
     this.state.wiki = []
@@ -1616,6 +1652,7 @@ export class MapUI {
       return
     }
     if (this.mapTool === 'draw') return
+    if (this.hoi4Reality.hit(event.point, { lat, lng })) return
     if (poi) { this.openPlace(poi); return }
     if (this.overlay?.clickMap(event)) return
     if (this.handlePoiMapClick(event)) return
@@ -1760,7 +1797,8 @@ export class MapUI {
     this.render()
   }
 
-  private activeContextText(): string {
+  private activeContextText(hoi4Draft = false): string {
+    if (!this.settings.enabled) return ''
     const real = this.settings.realMapContext ? this.realContextWithOverlays() : ''
     let layer = ''
     if (this.settings.layerMapContext) {
@@ -1771,7 +1809,8 @@ export class MapUI {
           ? this.ensureLayerUI().contextText() : buildLayerContext(state)
       }
     }
-    return buildMapContexts(real, layer, this.settings)
+    const battle = hoi4Draft ? this.hoi4.previewText() : this.hoi4.contextText()
+    return [buildMapContexts(real, layer, this.settings), battle].filter(Boolean).join('\n\n')
   }
 
   /**
@@ -1797,7 +1836,7 @@ export class MapUI {
     } else {
       syncPrompt(this.ctx, text, true, this.settings.depth)
     }
-    if (this.previewEl && !this.previewEl.hidden) this.preview()
+    if (this.previewEl && !this.previewEl.hidden) this.preview(this.previewHoi4Draft)
   }
 
   private render(): void {
@@ -2134,6 +2173,11 @@ export class MapUI {
 
   private renderList(): void {
     if (!this.wikiEl.hidden) return
+    if (this.hoi4.isOpen()) {
+      this.lookup?.setActive(false)
+      if (this.hoi4.element.parentElement !== this.listEl) this.listEl.replaceChildren(this.hoi4.element)
+      return
+    }
     if (this.overlayDetail) {
       this.lookup?.setActive(this.lookup.isDetailWithin(this.overlayDetail))
       if (this.overlayDetail.parentElement !== this.listEl || this.listEl.childElementCount !== 1) this.listEl.replaceChildren(this.overlayDetail)
@@ -2437,6 +2481,7 @@ export class MapUI {
   }
 
   private openPlace(place: Place): void {
+    this.hoi4.close(false)
     this.overlay?.closeCard()
     this.closeWiki(false)
     this.currentPlace = place
@@ -3620,7 +3665,6 @@ export class MapUI {
     const savedBodyScroll = shelf.querySelector('.tml-route-body')?.scrollTop ?? 0
     shelf.hidden = !this.routeShelfOpen && !plan
     trigger.setAttribute('aria-expanded', String(this.routeShelfOpen))
-    this.overlay?.routeShelfChanged()
     if (shelf.hidden) return
     const head = document.createElement('header')
     head.className = 'tml-route-head'
@@ -4935,8 +4979,9 @@ export class MapUI {
     this.starEl.setAttribute('aria-pressed', String(starred))
   }
 
-  private preview(): void {
-    const text = this.activeContextText()
+  private preview(hoi4Draft = false): void {
+    this.previewHoi4Draft = hoi4Draft
+    const text = this.activeContextText(hoi4Draft)
     this.previewTextEl.textContent =
       text || '（当前没有启用地图上下文，或没有可用内容；不会注入场景块。）'
     this.tokenEstimateEl.textContent = text
@@ -4944,8 +4989,14 @@ export class MapUI {
       : '当前不会注入'
     this.previewEl.hidden = false
     const heading = document.getElementById('tm-preview-heading')
-    if (heading) heading.textContent = this.settings.layerMapContext ? 'AI 上下文 · 图层地图' :
-      this.settings.realMapContext ? 'AI 上下文 · 现实地图' : 'AI 上下文 · 未启用地图'
+    if (heading) {
+      const sources = this.settings.enabled ? [
+        this.settings.realMapContext ? '现实地图' : '',
+        this.settings.layerMapContext ? '图层地图' : '',
+        (hoi4Draft ? this.hoi4.previewText() : this.hoi4.contextText()) ? '钢铁雄心 IV' : '',
+      ].filter(Boolean) : []
+      heading.textContent = `${hoi4Draft ? '资料预览' : 'AI 上下文'} · ${sources.join(' + ') || '未启用'}`
+    }
   }
 
   private async copyPreview(): Promise<void> {
@@ -5128,6 +5179,7 @@ export class MapUI {
     this.updatePoiSource()
     this.syncPoiUi()
     this.layerUI?.clearChat()
+    this.hoi4.clearChat()
     delete this.liveContext().chatMetadata?.[LAYER_STATE_KEY]
     this.commit()
     this.toast('已清空当前聊天的地图会话')
@@ -5151,6 +5203,7 @@ export class MapUI {
     this.loadingWiki = false
     this.clearRouteLine()
     this.ctx = this.liveContext()
+    this.hoi4.chatChanged()
     this.settings = loadSettings(this.ctx)
     this.state = loadState(this.ctx)
     this.state.enabled = this.settings.enabled
@@ -5316,6 +5369,8 @@ export class MapUI {
 
   private cleanup(): void {
     if (this.routeBandFrame) window.cancelAnimationFrame(this.routeBandFrame)
+    this.hoi4Reality.dispose()
+    this.hoi4.dispose()
     clearPrompt(this.ctx)
     this.offs.forEach((remove) => remove())
     this.offs.length = 0

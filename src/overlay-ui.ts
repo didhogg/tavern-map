@@ -1,7 +1,7 @@
 import { wikipediaPageOf } from './retrieval-wikidata'
 /**
  * Real-map overlay controller: the overlay panel (the real map is the first row, every
- * overlay has two independent switches), the map time bar, record details in the right-hand inspector, and the overlay lines for the AI
+ * overlay has two independent switches and can have its own time controls), record details in the right-hand inspector, and the overlay lines for the AI
  * block. Data work is delegated to overlay-read / -sources / -loader / -query / -context.
  */
 import type { Map as MapLibreMap, MapMouseEvent, MapSourceDataEvent } from 'maplibre-gl'
@@ -70,10 +70,11 @@ import { legPath } from './real-itinerary'
 import { recordTarget } from './retrieval-identify'
 import { webUrl, lookupLines, type LookupTimeLayer } from './retrieval-run'
 import type { LookupArea, LookupAreaEntry, LookupPick, LookupRow, LookupTarget } from './retrieval-types'
+import type { Hoi4MapIdentity } from './hoi4-map'
 
 export type OverlayHost = {
   map(): MapLibreMap | null
-  /** The map area (time bar lives at its bottom). */
+  /** The map area. */
   shell(): HTMLElement | null
   /** Top floating area: buttons row plus whichever panel is open. */
   dockTop(): HTMLElement | null
@@ -91,13 +92,11 @@ export type OverlayHost = {
   changed(): void
   toast(text: string): void
   flyTo(lng: number, lat: number): void
+  openHoi4State?(map: Hoi4MapIdentity, stateId: number): Promise<void>
   /** Show an element in the right-hand inspector, like place details. */
   openDetail(element: HTMLElement): void
   closeDetail(element: HTMLElement): void
-  /** The itinerary shelf uses the bottom floating area. */
-  routeShelfOpen(): boolean
-  closeRouteShelf(): void
-  /** The time-bar window changed (the lookup tab follows it). */
+  /** An overlay time or coverage changed. */
   timeChanged?(): void
   lookupPicks?(): LookupPick[]
   lookupDetail?(target: () => LookupTarget): HTMLElement | undefined
@@ -115,9 +114,8 @@ type TimeState = {
   step: OverlayTimeStep
   positions: OverlayCursor[]
   cursor: OverlayCursor
-  window: OverlayTimeSpan
   index: number
-  layers: OverlaySpec[]
+  active: boolean
 }
 
 type Detail = { layerId: string; record: OverlayRecord; at?: LatLng; full?: Record<string, unknown>; loading?: boolean; error?: string }
@@ -167,9 +165,7 @@ export class OverlayController {
   private nearbyAbort = new AbortController()
   private renderer: OverlayRenderer
   private button!: HTMLButtonElement
-  private timeChip!: HTMLButtonElement
   private panel!: HTMLElement
-  private timeBar!: HTMLElement
   private card!: HTMLElement
   private fileInput!: HTMLInputElement
   private menuFor: string | undefined
@@ -179,9 +175,6 @@ export class OverlayController {
   private readonly ohmNear = new Map<string, { position: string; records: OverlayRecord[] }>()
   private detail: Detail | undefined
   private expanded = loadExpanded()
-  private windowKey = ''
-  /** The time bar gave the bottom area to something else (or the user folded it). */
-  private timeFolded = false
   private panelFolded = false
   private dragId: string | undefined
   private bottomObserver: ResizeObserver | undefined
@@ -205,18 +198,10 @@ export class OverlayController {
     this.button.type = 'button'
     this.button.className = 'tm-dock-button tm-ov-button'
     this.button.addEventListener('click', () => this.togglePanel())
-    this.timeChip = document.createElement('button')
-    this.timeChip.type = 'button'
-    this.timeChip.className = 'tm-dock-button tm-ov-time-chip'
-    this.timeChip.hidden = true
-    this.timeChip.addEventListener('click', () => this.unfoldTime())
     this.panel = document.createElement('section')
     this.panel.className = 'tm-ov-panel'
     this.panel.hidden = true
     this.panel.setAttribute('aria-label', '叠加层')
-    this.timeBar = document.createElement('div')
-    this.timeBar.className = 'tm-ov-time'
-    this.timeBar.hidden = true
     this.card = document.createElement('section')
     this.card.className = 'tm-place tm-place-inline tm-ov-detail'
     this.fileInput = document.createElement('input')
@@ -229,10 +214,9 @@ export class OverlayController {
       this.fileInput.value = ''
       if (files.length) void this.importFiles(files)
     })
-    buttons.append(this.button, this.timeChip)
+    buttons.append(this.button)
     top.append(this.panel)
     const bottom = shell.querySelector<HTMLElement>('.tm-dock-bottom')
-    ;(bottom ?? shell).append(this.timeBar)
     // The top area never reaches into the bottom area: reserve whatever height it uses now.
     if (bottom) {
       this.bottomObserver = new ResizeObserver(() => {
@@ -243,17 +227,11 @@ export class OverlayController {
     shell.append(this.fileInput)
     this.panel.addEventListener('click', (event) => void this.onPanelClick(event))
     this.panel.addEventListener('change', (event) => this.onPanelChange(event))
+    this.panel.addEventListener('input', (event) => this.onTimeInput(event))
     this.panel.addEventListener('keydown', (event) => this.onPanelKey(event))
     this.panel.addEventListener('dragstart', (event) => this.onDragStart(event))
     this.panel.addEventListener('dragover', (event) => event.preventDefault())
     this.panel.addEventListener('drop', (event) => void this.onDrop(event))
-    this.timeBar.addEventListener('change', (event) => this.onTimeChange(event))
-    this.timeBar.addEventListener('input', (event) => this.onTimeInput(event))
-    this.timeBar.addEventListener('click', (event) => {
-      const target = event.target as HTMLElement
-      if (target.closest('[data-ov-time-fold]')) this.foldTime()
-      if (target.closest('[data-ov-time-use]')) this.setCursor(this.timeState().cursor)
-    })
     this.card.addEventListener('click', (event) => this.onCardClick(event))
     this.card.addEventListener('input', (event) => this.onCardInput(event))
     this.renderButton()
@@ -326,16 +304,20 @@ export class OverlayController {
     return true
   }
 
-  /** Time chosen on the map, even with no dated overlay loaded. */
-  timelineWindow(): OverlayTimeSpan | undefined {
-    const state = this.timeState()
-    return this.prefs().cursor || state.layers.some((spec) => spec.source.kind !== 'openhistoricalmap') ? state.window : undefined
+  /** A single visible layer can supply the lookup preset's default date. */
+  lookupTimeWindow(): OverlayTimeSpan | undefined {
+    if (!this.prefs().showAll) return undefined
+    const dated = this.specs.filter((spec) => spec.visible && layerHasTime(spec))
+    return dated.length === 1 ? this.layerWindow(dated[0]) : undefined
   }
 
   lookupTimeLayers(): LookupTimeLayer[] {
     if (!this.prefs().showAll) return []
-    return (this.timeState()?.layers ?? []).flatMap((spec) =>
-      spec.timeRange ? [{ id: spec.id, name: spec.name, span: spec.timeRange }] : [])
+    return this.specs.flatMap((spec) => {
+      if (!spec.visible || !layerHasTime(spec)) return []
+      const span = this.layerWindow(spec) ?? spec.timeRange
+      return span ? [{ id: spec.id, name: spec.name, span }] : []
+    })
   }
 
   lookupTargetVisible(key: string): boolean {
@@ -434,7 +416,7 @@ export class OverlayController {
         const current = this.spec(spec.id)!
         return onlineAdapter(current)!.fetchTile(current, {
           bbox,
-          window: layerHasTime(current) && !onlineAdapter(current)?.filterTimeLocally ? this.timelineWindow() : undefined,
+          window: !onlineAdapter(current)?.filterTimeLocally ? this.layerWindow(current) : undefined,
           limit: current.display.perTileLimit,
           signal,
         })
@@ -482,50 +464,53 @@ export class OverlayController {
     return cached?.position === position ? cached.records : near
   }
 
-  private shownRecords(spec: OverlaySpec, window = this.timelineWindow()): OverlayRecord[] {
-    return recordsInWindow(spec, this.allRecords(spec), layerHasTime(spec) ? window : undefined)
+  private shownRecords(spec: OverlaySpec, window = this.layerWindow(spec)): OverlayRecord[] {
+    return recordsInWindow(spec, this.allRecords(spec), window)
   }
 
   // ── time ───────────────────────────────────────────────────────────────────
 
-  private timeState(): TimeState {
-    const prefs = this.prefs()
-    const layers = prefs.showAll ? this.specs.filter((spec) => spec.visible && layerHasTime(spec) && spec.timeRange) : []
-    const saved = prefs.cursor
-    const year = saved?.year ?? new Date().getFullYear()
-    const dataRange = unionRange(layers.map((spec) => spec.timeRange!))
-    const regularRange = unionRange(layers.filter((spec) => spec.source.kind !== 'openhistoricalmap').map((spec) => spec.timeRange!))
-    const range = dataRange
-      ? unionRange(saved ? [dataRange, cursorSpan(saved)] : [dataRange])!
-      : { start: year - 50, end: year + 51 }
+  private layerCursor(spec: OverlaySpec): OverlayCursor | undefined {
+    if (!layerHasTime(spec)) return undefined
+    const saved = this.prefs().layerCursors?.[spec.id]
+    if (saved) return saved
+    if (spec.timeRange && spec.source.kind !== 'openhistoricalmap') {
+      return stepPositions(spec.timeRange, stepForRange(spec.timeRange))[0]
+    }
+    return undefined
+  }
+
+  private layerWindow(spec: OverlaySpec): OverlayTimeSpan | undefined {
+    const cursor = this.layerCursor(spec)
+    return cursor ? cursorSpan(cursor) : undefined
+  }
+
+  private timeState(spec: OverlaySpec): TimeState {
+    const selected = this.layerCursor(spec)
+    const cursor = selected ?? { year: new Date().getFullYear() }
+    const range = unionRange(spec.timeRange ? [spec.timeRange, cursorSpan(cursor)] : []) ??
+      { start: cursor.year - 50, end: cursor.year + 51 }
     const step = stepForRange(range)
     const positions = stepPositions(range, step)
-    const cursor = saved ?? (regularRange ? stepPositions(regularRange, stepForRange(regularRange))[0] : { year })
-    return { range, step, positions, cursor, window: cursorSpan(cursor), index: positionIndex(positions, cursor), layers }
+    return { range, step, positions, cursor, index: positionIndex(positions, cursor), active: !!selected }
   }
 
-  /** The window used by the AI block, also for time layers that are not shown. */
-  private aiWindow(): OverlayTimeSpan | undefined {
-    return this.timelineWindow()
-  }
-
-  private setCursor(cursor: OverlayCursor): void {
-    this.savePrefs({ cursor })
-    this.afterTimeChange()
-  }
-
-  private afterTimeChange(): void {
-    const key = JSON.stringify(this.timelineWindow() ?? null)
-    if (key !== this.windowKey) {
-      this.windowKey = key
-      for (const [id, loader] of this.loaders) { const owner = this.spec(id); if (owner && layerHasTime(owner) && !onlineAdapter(owner)?.filterTimeLocally) loader.reset() }
-      this.drawAll()
-      this.refreshOnline()
-      this.host.changed()
-    }
-    this.host.timeChanged?.()
-    this.renderTime()
+  private setCursor(spec: OverlaySpec, cursor: OverlayCursor, field?: string): void {
+    this.savePrefs({ layerCursors: { ...this.prefs().layerCursors, [spec.id]: cursor } })
+    this.refreshLayerTime(spec)
     this.renderPanel()
+    if (field) {
+      this.panel.querySelector<HTMLElement>(`[data-ov-id="${CSS.escape(spec.id)}"] [${field}]`)?.focus({ preventScroll: true })
+    }
+  }
+
+  private refreshLayerTime(spec: OverlaySpec): void {
+    if (!onlineAdapter(spec)?.filterTimeLocally) this.loaders.get(spec.id)?.reset()
+    this.ohmNear.delete(spec.id)
+    this.draw(spec.id)
+    this.refreshOnline()
+    this.host.timeChanged?.()
+    this.host.changed()
   }
 
   // ── drawing ────────────────────────────────────────────────────────────────
@@ -537,7 +522,7 @@ export class OverlayController {
   private draw(id: string): void {
     const spec = this.spec(id)
     if (!spec) return
-    const time = this.timelineWindow()
+    const time = this.layerWindow(spec)
     const records = this.shownRecords(spec, time)
     const bounds = spec.source.kind === 'openhistoricalmap' && this.loaders.get(id)?.status().state === 'ready'
       ? this.host.map()?.getBounds() : undefined
@@ -547,7 +532,6 @@ export class OverlayController {
   }
 
   private drawAll(): void {
-    this.windowKey = JSON.stringify(this.timelineWindow() ?? null)
     for (const spec of this.specs) this.draw(spec.id)
     this.renderer.order(this.specs.map((spec) => spec.id))
     const prefs = this.prefs()
@@ -573,7 +557,6 @@ export class OverlayController {
   private renderAll(): void {
     this.renderButton()
     this.renderPanel()
-    this.renderTime()
     this.drawAll()
   }
 
@@ -583,15 +566,18 @@ export class OverlayController {
   private aiLayers(): OverlayLayerContext[] {
     const prefs = this.prefs()
     if (!prefs.aiAll) return []
-    const window = this.aiWindow()
     const center = this.host.position()
     const radiusM = this.host.radiusM()
     return this.specs.filter((spec) => spec.ai).map((spec) => {
       const online = !!onlineAdapter(spec)
       const spatial = this.spatialRecords(spec)
+      const cursor = this.layerCursor(spec)
+      const window = cursor ? cursorSpan(cursor) : undefined
       return {
         spec,
         online,
+        window,
+        timeLabel: cursor ? cursorLabel(cursor) : undefined,
         records: recordsInWindow(spec, spatial, window),
         ...(center && spec.source.kind === 'openhistoricalmap'
           ? { around: recordsInWindow(spec, this.nearRecords(spec, center, spatial), window) } : {}),
@@ -605,7 +591,6 @@ export class OverlayController {
     const prefs = this.prefs()
     const layers = this.aiLayers()
     const limits = this.host.limits()
-    const timeLabel = this.timelineWindow() ? cursorLabel(this.timeState().cursor) : undefined
     const picks = prefs.aiAll ? prefs.picks.flatMap((pick) => {
       const spec = this.spec(pick.layerId)
       if (!spec) return []
@@ -613,7 +598,7 @@ export class OverlayController {
       return [{ layer: spec, label: pick.label, props: pick.props, note: globalNote(overlayNoteKey(spec, { key: pick.key, row: row ? Number(row) : undefined })) }]
     }) : []
     return {
-      nearby: overlayNearbyLines(layers, this.host.position(), this.host.radiusM(), limits, timeLabel, this.aiWindow()),
+      nearby: overlayNearbyLines(layers, this.host.position(), this.host.radiusM(), limits),
       leg: (plan, index) => overlayLegLines(layers, legPath(plan, index), this.host.corridorM(), limits),
       tail: [...overlayPickLines(picks), ...lookupLines(this.host.lookupPicks?.() ?? prefs.lookupPicks)],
     }
@@ -633,7 +618,7 @@ export class OverlayController {
     const radiusM = this.host.radiusM()
     const sections: HTMLElement[] = []
     for (const spec of this.specs.filter((item) => item.visible)) {
-      const records = recordsInWindow(spec, this.nearRecords(spec, center), this.timelineWindow())
+      const records = recordsInWindow(spec, this.nearRecords(spec, center), this.layerWindow(spec))
       const areas = shapesContaining(records, center).map((record) => ({ record, distance: 0, direction: '所在区域' }))
       const roads = linesWithin(records, center, radiusM).map(({ record, distance }) => ({ record, distance, direction: '附近线路' }))
       const near = [...areas, ...pointsWithin(records, center, radiusM), ...roads]
@@ -645,7 +630,7 @@ export class OverlayController {
       const max = spec.display.nearbyMax ?? limits.nearbyMax
       const section = document.createElement('section')
       section.className = 'tm-ov-near'
-      const cursor = layerHasTime(spec) ? this.timeState()?.cursor : undefined
+      const cursor = this.layerCursor(spec)
       section.innerHTML = `<div class="tm-ov-near-head"><span>${esc(spec.name)}${cursor ? `（${esc(cursorLabel(cursor))}）` : ''}</span><span>${total.toLocaleString()} 条</span></div>`
       for (const { record, distance, direction } of near.slice(0, max)) {
         const row = document.createElement('button')
@@ -796,7 +781,8 @@ export class OverlayController {
           <label>透明度 <input type="range" min="0.1" max="1" step="0.05" value="${spec.display.opacity}" data-ov-opacity> <span>${Math.round(spec.display.opacity * 100)}%</span></label>
           ${spec.display.mode === 'heat' ? `<label>热力半径 <input type="range" min="5" max="60" step="1" value="${spec.display.heatRadius}" data-ov-radius></label>` : ''}
           ${layerHasTime(spec) ? `<label>${timeModeOf(spec) === 'fixed' ? '这一层的时段' : '时间范围'} <input data-ov-range="start" value="${esc(from)}"> ～ <input data-ov-range="end" value="${esc(to)}"></label>` : ''}
-          <label>时间 <span class="tm-ov-muted">${esc(TIME_MODES.find(([mode]) => mode === timeModeOf(spec))?.[1] ?? '')}（在“字段与列的用途”里改）</span></label>
+          <label>时间来源 <span class="tm-ov-muted">${esc(TIME_MODES.find(([mode]) => mode === timeModeOf(spec))?.[1] ?? '')}（在“字段与列的用途”里改）</span></label>
+          ${spec.visible && prefs.showAll && layerHasTime(spec) ? this.timeHtml(spec) : ''}
           ${layerHasTime(spec) && timeModeOf(spec) !== 'fixed' ? `<label>没有时间的记录 <select data-ov-undated><option value="show"${(spec.time?.undated ?? 'show') === 'show' ? ' selected' : ''}>显示</option><option value="hide"${spec.time?.undated === 'hide' ? ' selected' : ''}>隐藏</option></select></label>` : ''}
           <label class="tm-ov-check"><input type="checkbox" data-ov-labels${spec.display.labels ? ' checked' : ''}> 名字标签</label>
           <label>标题模板 <input data-ov-template="title" value="${esc(spec.templates?.title ?? '')}" placeholder="${esc(templateHint(spec))}"></label>
@@ -850,7 +836,6 @@ export class OverlayController {
     if (redraw) {
       this.drawAll()
       this.refreshOnline()
-      this.renderTime()
     }
     this.host.changed()
   }
@@ -867,8 +852,11 @@ export class OverlayController {
     }
     const spec = this.spec(id)
     if (!spec) return
+    if (kind === 'show' && !spec.visible && layerHasTime(spec)) {
+      this.expanded.add(spec.id)
+      saveExpanded(this.expanded)
+    }
     await this.updateSpec(id, kind === 'show' ? { visible: !spec.visible } : { ai: !spec.ai }, kind === 'show')
-    if (kind === 'show') this.afterTimeChange()
     this.renderPanel()
   }
 
@@ -880,7 +868,7 @@ export class OverlayController {
     await saveOverlays(changed)
     this.drawAll()
     this.refreshOnline()
-    this.afterTimeChange()
+    this.renderPanel()
     this.host.changed()
   }
 
@@ -931,6 +919,7 @@ export class OverlayController {
       return
     }
     this.menuFor = undefined
+    if (action === 'time-use') { this.setCursor(spec, this.timeState(spec).cursor); return }
     if (action === 'only-show') await this.onlyThis(id, 'show')
     if (action === 'only-ai') await this.onlyThis(id, 'ai')
     if (action === 'rename') this.renaming = id
@@ -950,7 +939,14 @@ export class OverlayController {
     const id = this.itemId(target)
     const spec = id ? this.spec(id) : undefined
     if (!spec) return
-    if (target.matches('[data-ov-part]')) {
+    const time = target.closest<HTMLElement>('[data-ov-layer-time]')
+    if (time) {
+      const field = ['data-ov-slider', 'data-ov-era', 'data-ov-year', 'data-ov-month', 'data-ov-day'].find((attr) => target.hasAttribute(attr))
+      if (!field) return
+      const cursor = field === 'data-ov-slider' ? this.timeState(spec).positions[Number(target.value)] : this.fieldCursor(time)
+      if (cursor) this.setCursor(spec, cursor, field)
+      else this.renderPanel()
+    } else if (target.matches('[data-ov-part]')) {
       const part = target.getAttribute('data-ov-part') as OverlayGeometryPart
       void this.updateSpec(spec.id, { display: { ...spec.display, parts: { ...spec.display.parts, [part]: target.checked } } })
     } else if (target.matches('[data-ov-mode]')) {
@@ -970,7 +966,7 @@ export class OverlayController {
       const fixed = timeModeOf(spec) === 'fixed'
       if (range) {
         void this.updateSpec(spec.id, { timeRange: range, ...(fixed ? { time: { ...spec.time!, fixed: range } } : {}) })
-          .then(() => { if (fixed) this.rebuildRecords(spec.id); this.afterTimeChange(); this.renderPanel() })
+          .then(() => { if (fixed) this.rebuildRecords(spec.id); this.refreshLayerTime(this.spec(spec.id) ?? spec); this.renderPanel() })
       } else this.renderPanel()
     } else if (target.matches('[data-ov-undated]')) {
       void this.updateSpec(spec.id, { time: { ...(spec.time ?? { mode: timeModeOf(spec) }), undated: target.value === 'hide' ? 'hide' : 'show' } })
@@ -1096,10 +1092,13 @@ export class OverlayController {
 
   /** Field step and save for one table (one layer of a file). */
   private async importTable(table: ParsedTable, fileName: string, blob: Blob, descriptions?: FieldPreset): Promise<void> {
-    const preset = descriptions ?? (await this.rememberedPreset(table.columns))
+    const preset = table.hoi4Map ? {
+      fields: { id: 'stateId', ...(table.columns.includes('name') ? { name: 'name' } : {}) },
+      source: table.hoi4Map.source,
+    } : descriptions ?? (await this.rememberedPreset(table.columns))
     const prefs = this.prefs()
     const spec = await fileFieldsDialog(this.dialogHost(), {
-      table, fileName, bytes: blob.size, preset, defaults: { visible: prefs.defaultShow, ai: prefs.defaultAI },
+      table, fileName, bytes: blob.size, preset, defaults: { visible: prefs.defaultShow, ai: table.hoi4Map ? false : prefs.defaultAI },
       ...(table.part ? { layerName: `${fileName.replace(/\.[^.]+$/, '')} · ${table.part}` } : {}),
     })
     if (!spec) return
@@ -1154,9 +1153,12 @@ export class OverlayController {
   }
 
   private afterAdd(spec: OverlaySpec): void {
+    if (spec.visible && layerHasTime(spec)) {
+      this.expanded.add(spec.id)
+      saveExpanded(this.expanded)
+    }
     this.togglePanel(true)
     this.renderAll()
-    this.afterTimeChange()
     this.refreshOnline()
     this.host.changed()
     const records = this.fileRecords.get(spec.id)
@@ -1186,7 +1188,7 @@ export class OverlayController {
     await this.updateSpec(spec.id, next)
     await this.remember(next)
     this.ensureLoaderIfOnline(next)
-    this.afterTimeChange()
+    this.refreshLayerTime(next)
     this.renderPanel()
   }
 
@@ -1197,7 +1199,7 @@ export class OverlayController {
   private openTable(spec: OverlaySpec): void {
     this.menuFor = undefined
     this.renderPanel()
-    tableDialog(this.dialogHost(), spec, this.fileRecords.get(spec.id) ?? [], this.timeState()?.window, (record) => {
+    tableDialog(this.dialogHost(), spec, this.fileRecords.get(spec.id) ?? [], this.layerWindow(spec), (record) => {
       if (record.geometry?.type === 'Point') this.host.flyTo(record.geometry.coordinates[0], record.geometry.coordinates[1])
       this.showDetail({ layerId: spec.id, record })
     })
@@ -1232,91 +1234,48 @@ export class OverlayController {
     this.renderer.remove(id)
     this.specs = this.specs.filter((spec) => spec.id !== id)
     const picks = this.prefs().picks.filter((pick) => pick.layerId !== id)
-    this.savePrefs({ picks })
+    const layerCursors = { ...this.prefs().layerCursors }
+    delete layerCursors[id]
+    this.savePrefs({ picks, layerCursors })
     if (this.detail?.layerId === id) this.closeCard()
     this.renderAll()
-    this.afterTimeChange()
     this.host.changed()
   }
 
-  // ── time bar ───────────────────────────────────────────────────────────────
-
-  /**
-   * The bottom floating area holds one thing at a time. While the itinerary shelf is open
-   * (or the user folded the bar), the time bar becomes a small button in the top row.
-   */
-  private renderTime(): void {
-    if (!this.timeBar) return
-    const state = this.timeState()
-    const shell = this.host.shell()
-    const hasSelection = !!this.timelineWindow()
-    const folded = this.timeFolded || this.host.routeShelfOpen()
-    this.timeChip.hidden = !folded
-    this.timeChip.textContent = hasSelection ? `时间 ${cursorLabel(state.cursor)}` : '时间轴'
-    this.timeBar.hidden = folded
-    shell?.classList.toggle('tm-ov-has-time', !folded)
-    if (folded) return
-    const { cursor, step, range, positions, index, layers } = state
+  private timeHtml(spec: OverlaySpec): string {
+    const { cursor, step, range, positions, index, active } = this.timeState(spec)
     const bce = cursor.year <= 0
     const shownYear = bce ? 1 - cursor.year : cursor.year
     const days = cursor.month ? daysInMonth(cursor.year, cursor.month) : 31
     const option = (value: number | '', label: string, selected: boolean) => `<option value="${value}"${selected ? ' selected' : ''}>${label}</option>`
-    const bands = layers.length > 1
-      ? `<div class="tm-ov-bands">${layers.map((spec) => {
-          const left = ((spec.timeRange!.start - range.start) / (range.end - range.start)) * 100
-          const width = ((spec.timeRange!.end - spec.timeRange!.start) / (range.end - range.start)) * 100
-          return `<div class="tm-ov-band" title="${esc(spec.name)}：${esc(spanLabel(spec.timeRange!))}"><span>${esc(spec.name)}</span><i style="left:${left}%;width:${Math.max(1, width)}%"></i></div>`
-        }).join('')}</div>`
-      : ''
-    this.timeBar.innerHTML = `
-      <div class="tm-ov-time-body">
-        <div class="tm-ov-time-fields">
-          <strong>时间</strong>
-          <select data-ov-era>${option(0, '公元', !bce)}${option(1, '公元前', bce)}</select>
-          <input type="number" min="1" step="1" data-ov-year value="${shownYear}"> 年
-          <select data-ov-month>${option('', '—', cursor.month === undefined)}${Array.from({ length: 12 }, (_, i) => option(i + 1, String(i + 1), cursor.month === i + 1)).join('')}</select> 月
-          <select data-ov-day${cursor.month === undefined ? ' disabled' : ''}>${option('', '—', cursor.day === undefined)}${Array.from({ length: days }, (_, i) => option(i + 1, String(i + 1), cursor.day === i + 1)).join('')}</select> 日
-          <span class="tm-ov-time-names">${esc(layers.map((spec) => spec.name).join(' · '))}</span>
-          ${!hasSelection ? '<button type="button" data-ov-time-use>使用此时间</button>' : ''}
-          <button type="button" class="tm-ov-time-fold" data-ov-time-fold title="收起成按钮">收起</button>
-        </div>
-        <input type="range" min="0" max="${positions.length - 1}" step="1" value="${index}" data-ov-slider aria-label="时间，每格 ${esc(stepLabel(step))}">
-        <div class="tm-ov-time-ends"><span>${esc(spanLabel({ start: range.start, end: range.start + 1e-6 }))}</span><span>每格 ${esc(stepLabel(step))} · 显示 <b data-ov-window>${hasSelection ? esc(cursorLabel(cursor)) : '未选时间'}</b></span><span>${esc(spanLabel({ start: range.end - 1e-6, end: range.end }))}</span></div>
-        ${bands}
-      </div>`
+    return `<fieldset class="tm-ov-time" data-ov-layer-time><legend>显示时间</legend>
+      <div class="tm-ov-time-fields">
+        <select data-ov-era aria-label="纪年">${option(0, '公元', !bce)}${option(1, '公元前', bce)}</select>
+        <label><input type="number" min="1" step="1" data-ov-year value="${shownYear}"> 年</label>
+        <label><select data-ov-month>${option('', '—', cursor.month === undefined)}${Array.from({ length: 12 }, (_, i) => option(i + 1, String(i + 1), cursor.month === i + 1)).join('')}</select> 月</label>
+        <label><select data-ov-day${cursor.month === undefined ? ' disabled' : ''}>${option('', '—', cursor.day === undefined)}${Array.from({ length: days }, (_, i) => option(i + 1, String(i + 1), cursor.day === i + 1)).join('')}</select> 日</label>
+        ${!active ? '<button type="button" data-ov-do="time-use">使用此日期</button>' : ''}
+      </div>
+      <input type="range" min="0" max="${positions.length - 1}" step="1" value="${index}" data-ov-slider aria-label="${esc(spec.name)}显示时间，每格 ${esc(stepLabel(step))}">
+      <div class="tm-ov-time-ends">
+        <span>${esc(spanLabel({ start: range.start, end: range.start + 1e-6 }))}</span>
+        <span>每格 ${esc(stepLabel(step))} · <b data-ov-window>${active ? esc(cursorLabel(cursor)) : '未限定日期'}</b></span>
+        <span>${esc(spanLabel({ start: range.end - 1e-6, end: range.end }))}</span>
+      </div>
+    </fieldset>`
   }
 
-  private foldTime(): void {
-    this.timeFolded = true
-    this.renderTime()
-  }
-
-  /** Bring the time bar back; it takes the bottom area from the itinerary shelf. */
-  private unfoldTime(): void {
-    this.timeFolded = false
-    if (this.host.routeShelfOpen()) this.host.closeRouteShelf()
-    this.renderTime()
-  }
-
-  /** The global switches changed in the extension settings. */
+  /** The master switches changed in the extension settings. */
   prefsChanged(): void {
     this.drawAll()
     this.refreshOnline()
-    this.renderTime()
     this.renderPanel()
-    this.host.timeChanged?.()
   }
 
-  /** Called when the itinerary shelf opens or closes. */
-  routeShelfChanged(): void {
-    if (!this.host.routeShelfOpen()) this.timeFolded = false
-    this.renderTime()
-  }
-
-  private fieldCursor(): OverlayCursor | undefined {
-    const value = (selector: string) => this.timeBar.querySelector<HTMLInputElement | HTMLSelectElement>(selector)?.value ?? ''
+  private fieldCursor(controls: HTMLElement): OverlayCursor | undefined {
+    const value = (selector: string) => controls.querySelector<HTMLInputElement | HTMLSelectElement>(selector)?.value ?? ''
     const shown = Number(value('[data-ov-year]'))
-    if (!Number.isInteger(shown) || shown < 1) return undefined
+    if (!Number.isSafeInteger(shown) || shown < 1) return undefined
     const year = value('[data-ov-era]') === '1' ? 1 - shown : shown
     const month = value('[data-ov-month]') ? Number(value('[data-ov-month]')) : undefined
     const dayRaw = value('[data-ov-day]') ? Number(value('[data-ov-day]')) : undefined
@@ -1324,38 +1283,16 @@ export class OverlayController {
     return { year, ...(month !== undefined ? { month } : {}), ...(day !== undefined ? { day } : {}) }
   }
 
-  private onTimeChange(event: Event): void {
-    const target = event.target as HTMLElement
-    const state = this.timeState()
-    if (!state) return
-    if (target.matches('[data-ov-slider]')) {
-      const position = state.positions[Number((target as HTMLInputElement).value)]
-      if (position) this.setCursor(position)
-      return
-    }
-    const cursor = this.fieldCursor()
-    if (cursor) this.setCursor(cursor)
-    else this.renderTime()
-  }
-
-  /** While dragging, only the labels follow; the data changes when the thumb is released. */
+  /** While dragging, only the selected time label follows the thumb. */
   private onTimeInput(event: Event): void {
     const target = event.target as HTMLInputElement
     if (!target.matches('[data-ov-slider]')) return
-    const state = this.timeState()
-    if (!state) return
-    const cursor = state.positions[Number(target.value)]
-    if (!cursor) return
-    const shown = this.timeBar.querySelector('[data-ov-window]')
-    if (shown) shown.textContent = cursorLabel(cursor)
-    const year = this.timeBar.querySelector<HTMLInputElement>('[data-ov-year]')
-    const era = this.timeBar.querySelector<HTMLSelectElement>('[data-ov-era]')
-    const month = this.timeBar.querySelector<HTMLSelectElement>('[data-ov-month]')
-    const day = this.timeBar.querySelector<HTMLSelectElement>('[data-ov-day]')
-    if (year) year.value = String(cursor.year <= 0 ? 1 - cursor.year : cursor.year)
-    if (era) era.value = cursor.year <= 0 ? '1' : '0'
-    if (month) month.value = cursor.month ? String(cursor.month) : ''
-    if (day) day.value = cursor.day ? String(cursor.day) : ''
+    const id = this.itemId(target)
+    const spec = id ? this.spec(id) : undefined
+    if (!spec) return
+    const cursor = this.timeState(spec).positions[Number(target.value)]
+    const shown = target.closest('[data-ov-layer-time]')?.querySelector('[data-ov-window]')
+    if (cursor && shown) shown.textContent = cursorLabel(cursor)
   }
 
   // ── record card ────────────────────────────────────────────────────────────
@@ -1365,7 +1302,7 @@ export class OverlayController {
     if (!this.prefs().showAll) return result
     for (const spec of this.specs) {
       if (!spec.visible) continue
-      const records = recordsInWindow(spec, this.spatialRecords(spec), this.timelineWindow())
+      const records = recordsInWindow(spec, this.spatialRecords(spec), this.layerWindow(spec))
       const near = [...shapesContaining(records, at), ...pointsWithin(records, at, radiusM).map(({ record }) => record)]
       for (const record of near) result.push({ layerId: spec.id, key: record.key, label: `${recordTitle(spec, record)} · ${spec.name}` })
     }
@@ -1447,12 +1384,14 @@ export class OverlayController {
     const point = detail.record.geometry?.type === 'Point'
     const rows = shownFields({ ...spec, columns }, props, 'detail', columns)
     const links = this.recordLinks(spec, props)
+    const gameState = spec.hoi4Map && this.host.openHoi4State
     this.card.innerHTML = `
       <header class="tm-head"><strong>${esc(recordTitle(spec, { ...detail.record, props }))}</strong>
         <div class="tm-head-actions"><button type="button" data-ov-card-close title="关闭">×</button></div></header>
       <div class="tm-place-body">
         <div class="tm-place-detail-meta">${esc(spec.name)}${detail.record.row !== undefined ? ` · 第 ${detail.record.row} 行` : ''}${time ? ` · ${esc(time)}` : ''}</div>
         ${point ? '<div class="tm-place-actions"><button type="button" data-ov-card-center>居中</button></div>' : ''}
+        ${gameState ? '<div class="tm-place-actions"><button type="button" data-ov-hoi4-state>查看游戏州数据</button></div>' : ''}
         <h4>来源资料</h4>
         ${detail.loading ? '<p class="tm-ov-muted">正在取整条记录…</p>' : ''}
         ${detail.error ? `<p class="tm-ov-warn">${esc(detail.error)}</p>` : ''}
@@ -1472,6 +1411,15 @@ export class OverlayController {
   private onCardClick(event: MouseEvent): void {
     const target = event.target as HTMLElement
     if (target.closest('[data-ov-card-close]')) { this.closeCard(); return }
+    if (target.closest('[data-ov-hoi4-state]') && this.detail) {
+      const identity = this.spec(this.detail.layerId)?.hoi4Map
+      const stateId = this.detail.record.props.stateId
+      if (identity && typeof stateId === 'number') {
+        void this.host.openHoi4State?.(identity, stateId).catch((error) =>
+          this.host.toast(error instanceof Error ? error.message : '读取游戏州失败'))
+      }
+      return
+    }
     if (target.closest('[data-ov-card-center]')) {
       const geometry = this.detail?.record.geometry
       if (geometry?.type === 'Point') this.host.flyTo(geometry.coordinates[0], geometry.coordinates[1])
