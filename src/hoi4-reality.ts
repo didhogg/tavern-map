@@ -73,7 +73,6 @@ export class Hoi4Reality {
     map: () => RealMap | null
     identity: () => Identity | undefined
     open: (region: Subject) => Promise<void>
-    positionChanged: () => void
   }
 
   constructor(host: Hoi4Reality['host']) {
@@ -117,7 +116,6 @@ export class Hoi4Reality {
     this.busy = false
     this.note = ''
     this.draw()
-    this.host.positionChanged()
     this.render()
   }
 
@@ -169,7 +167,6 @@ export class Hoi4Reality {
       }
       this.data.colorKey = key
       this.draw(true)
-      this.host.positionChanged()
     } catch (error) {
       if (!cancelled.aborted) {
         this.note = error instanceof Error ? error.message : '这层地图暂时无法读取。'

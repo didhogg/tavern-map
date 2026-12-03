@@ -7052,6 +7052,16 @@ button.tm-saved-title:hover .tm-saved-name { color: var(--tm-brass-strong); }
 /* Game listening uses the existing inspector independently of map data overlays. */
 .tm-real-inspector:has(.tm-hoi4) > .tm-location,
 .tm-real-inspector:has(.tm-hoi4) > .tm-inspector-tabs { display: none; }
+#tm-panel.tml-compact .tm-workspace:has(.tm-hoi4 [data-id="overlay"][aria-selected="false"]) {
+  grid-template-rows: minmax(0, 1fr);
+}
+#tm-panel.tml-compact .tm-workspace:has(.tm-hoi4 [data-id="overlay"][aria-selected="false"]) > .tm-map-shell {
+  display: none;
+}
+#tm-panel.tml-compact .tm-real-inspector:has(.tm-hoi4 [data-id="overlay"][aria-selected="false"]) > .tm-list {
+  flex: 1;
+  max-height: none;
+}
 .tm-hoi4 { min-width: 0; overflow-wrap: anywhere; }
 .tm-hoi4 > .tm-head { gap: 6px; padding: 6px 0; }
 .tm-hoi4 > .tm-head strong { min-width: 0; }
@@ -7081,6 +7091,7 @@ button.tm-saved-title:hover .tm-saved-name { color: var(--tm-brass-strong); }
 .tm-hoi-view input[type=checkbox], .tm-hoi-view input[type=range] { accent-color: var(--tm-brass); }
 .tm-hoi-view :focus-visible, .tm-hoi4 > .tm-head :focus-visible { outline: 2px solid var(--tm-brass); outline-offset: 2px; }
 .tm-hoi-form { display: grid; gap: 8px; margin: 8px 0; }
+.tm-hoi-game-choice { display: grid; justify-items: start; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--tm-line); }
 .tm-hoi-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 5px 0; }
 .tm-hoi-list { list-style: none; margin: 0; padding: 0; }
 .tm-hoi-list > li { padding: 6px 0; border-bottom: 1px solid var(--tm-line); }
@@ -7112,6 +7123,8 @@ button.tm-saved-title:hover .tm-saved-name { color: var(--tm-brass-strong); }
   border-top: 1px solid var(--tm-line); padding: 8px 0;
 }
 .tm-hoi-share button[data-hv-action="preview"] { color: var(--tm-brass); border-color: var(--tm-brass); }
+.tm-hoi-share label { display: inline-flex; margin: 4px 8px 4px 0; }
+.tm-hoi-auto { justify-content: flex-start; border-bottom: 1px solid var(--tm-line); }
 .tm-hoi-record button, .tm-hoi-record input { scroll-margin-block-end: 100px; }
 .tm-hoi-source-controls { gap: 3px; }
 .tm-hoi-source-controls select { max-width: 100%; }

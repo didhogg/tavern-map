@@ -1,0 +1,33 @@
+{
+  "name": "tavern-map-hoi4-bridge-v2",
+  "version": "2.16.0",
+  "private": true,
+  "description": "Read-only HOI4 v2 bridge for Tavern Map (Windows agent)",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "synthetic": "node scripts/v2-synthetic.js",
+    "evidence": "node scripts/collect-evidence-v2.js",
+    "validate": "node scripts/v2-validate.js",
+    "validate-semantics": "node scripts/v2-semantics-validate.js",
+    "evidence-semantics": "node scripts/collect-evidence-semantics.js",
+    "start-v1": "node src/index.js",
+    "start": "node src/index-v2.js",
+    "validate-round2": "node scripts/v2-round2-validate.js",
+    "evidence-round2": "node scripts/collect-evidence-round2.js",
+    "validate-round3": "node scripts/v2-round3-validate.js",
+    "evidence-round3": "node scripts/collect-evidence-round3.js",
+    "build-game-map": "node scripts/build-game-map.js",
+    "evidence-cross-config": "node scripts/collect-cross-config.js",
+    "build-cross-config-evidence": "node scripts/collect-cross-config.js",
+    "validate-text-save": "node scripts/text-save-validate.js",
+    "validate-telemetry": "node scripts/telemetry-validate.js",
+    "validate-intervals": "node scripts/intervals-validate.js",
+    "validate-save-diff": "node scripts/save-diff-validate.js",
+    "validate-history": "node scripts/history-validate.js",
+    "validate-playset": "node scripts/playset-validate.js",
+    "migrate-readings": "node scripts/migrate-readings-intervals.js"
+  }
+}

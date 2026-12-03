@@ -1,16 +1,18 @@
-import type { Subject } from './hoi4-v2'
+import { fieldMatches, type Subject } from './hoi4-v2'
 
 export type Directory = {
   partition: string
   search?: string
   country?: string
+  includeGlobal?: boolean
 }
 export type Comparison = { fromRevision: number; toRevision: number; fromTime?: string | null; toTime?: string | null }
 export type SelectionRule = {
   tab: 'data' | 'broadcast'; ids: string[]; category?: string; semanticRevision?: string
   gameGroup?: string; groupName?: string; ancestors?: string[]; tier?: string; field?: string
+  saveSection?: string
   comparison?: Comparison; directory?: Directory; via?: Directory; panelSearch?: string; viaPanelSearch?: string
-  panelList?: boolean; direct?: boolean; recordId?: string
+  panelList?: boolean; direct?: boolean; recordId?: string; throughSeq?: number; sequence?: number
 }
 export type SelectionDecision = { rule: SelectionRule; checked: boolean }
 
@@ -36,16 +38,20 @@ export function covers(outer: SelectionRule, inner: SelectionRule): boolean {
   if (outer.tab !== inner.tab || outer.semanticRevision !== inner.semanticRevision ||
       outer.category !== inner.category || !sameComparison(outer.comparison, inner.comparison)) return false
   if (outer.directory) {
+    if (inner.directory?.includeGlobal && !outer.directory.includeGlobal) return false
     if (!sameDirectory(outer.directory, inner.directory ?? inner.via) &&
         (outer.directory.search || outer.directory.country || !inner.ids.length ||
-          !inner.ids.every((id) => partitionOf(id) === outer.directory!.partition))) return false
+          !inner.ids.every((id) => partitionOf(id) === outer.directory!.partition ||
+            (id === 'global' && outer.directory!.includeGlobal)))) return false
   } else if (outer.ids.length && (!inner.ids.length || inner.ids.some((id) => !outer.ids.includes(id)))) return false
   if (outer.panelSearch && outer.panelSearch !== (inner.panelSearch ?? inner.viaPanelSearch)) return false
   if (outer.gameGroup && outer.gameGroup !== inner.gameGroup &&
       (outer.direct || !inner.ancestors?.includes(outer.gameGroup))) return false
   if (outer.direct && (!inner.direct || outer.gameGroup !== inner.gameGroup)) return false
   if (outer.tier && outer.tier !== inner.tier) return false
-  if (outer.field && outer.field !== inner.field) return false
+  if (outer.field && (!inner.field || !fieldMatches(outer.field, inner.field))) return false
+  if (outer.throughSeq !== undefined &&
+      (inner.sequence ?? inner.throughSeq ?? Infinity) > outer.throughSeq) return false
   return !outer.recordId || outer.recordId === inner.recordId
 }
 

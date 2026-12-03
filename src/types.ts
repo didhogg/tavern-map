@@ -282,6 +282,7 @@ export type StContext = {
   event_types?: Record<string, string>
   eventTypes?: Record<string, string>
   extensionSettings: Record<string, unknown>
+  getRequestHeaders?: () => HeadersInit
   saveSettingsDebounced?: () => void
   chatMetadata?: Record<string, unknown>
   saveMetadataDebounced?: () => void

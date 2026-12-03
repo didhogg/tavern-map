@@ -35,6 +35,136 @@ test('panel directories and child groups load every page of readable panels', as
   assert.deepEqual(queries.map((query) => [query.tier, query.parentGroupId]), [['main', undefined], [undefined, 'group:0']])
 })
 
+test('object pagination replaces the page, reuses earlier pages and keeps reading through empty source pages', async () => {
+  const requests = []
+  const data = new Map([[undefined, { objects: [{ subjectId: 'country:A' }], next: 'empty' }],
+    ['empty', { objects: [], next: 'second' }],
+    ['second', { objects: [{ subjectId: 'country:B' }, { subjectId: 'country:C' }], next: 'last' }],
+    ['last', { objects: [{ subjectId: 'country:D' }] }]])
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
+    prefs: { objectPageSize: 2 }, scope: 'world', partition: 'country', objectFilter: '', partitions: [],
+    directoryExpanded: new Set(), chat: () => ({ enabled: false }), selectAll: () => '',
+    semanticCheck: () => '', starHtml: () => '', broadcastControls: () => '',
+    async *directoryPages(_directory, _point, _signal, cursor) {
+      requests.push(cursor)
+      do {
+        const page = data.get(cursor)
+        yield page
+        cursor = page.next
+      } while (cursor)
+    },
+  })
+  panel.resetObjects()
+  await panel.selectObjects(signal, 0)
+  const first = panel.directoryHtml()
+  assert.match(first, /country:A/)
+  assert.match(first, /country:B/)
+  assert.doesNotMatch(first, /country:C/)
+  assert.match(first, /下一页/)
+  assert.match(first, /全局资料/)
+  await panel.selectObjects(signal, 1)
+  const second = panel.directoryHtml()
+  assert.match(second, /country:C/)
+  assert.match(second, /country:D/)
+  assert.doesNotMatch(second, /country:A/)
+  assert.match(second, /第 2 页/)
+  assert.match(second, /data-id="1" disabled>下一页/)
+  await panel.selectObjects(signal, 0)
+  assert.equal(panel.directoryHtml(), first)
+  assert.deepEqual(requests, [undefined, 'last'])
+})
+
+test('recent automatic events fill the requested count across quiet ranges and stop at the pull watermark', async () => {
+  const requests = []
+  const records = [{ recordId: 'early', seq: 98 }, { recordId: 'middle', seq: 445 },
+    { recordId: 'last', seq: 590 }, { recordId: 'future', seq: 612 }]
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
+    api: { async *pages(_path, query) {
+      requests.push([query.after, query.throughSeq])
+      yield { items: records.filter((row) => row.seq > query.after && row.seq <= query.throughSeq) }
+    } },
+  })
+  const recent = await panel.recentEvents({ ids: ['country:A'] }, { streamId: 'game', through: 600 }, 2, signal)
+  assert.deepEqual(recent.map((row) => row.recordId), ['middle', 'last'])
+  assert.deepEqual(requests, [[450, 600], [150, 450]])
+})
+
+test('the chat checkbox pauses the current automatic items and rechecking resets both tabs while keeping sending enabled', async () => {
+  let chat = { binding: 'game', enabled: true, useAuto: true, exclude: [], groups: [], excludeGroups: [], picks: [{ id: 'manual' }], decisions: [] }
+  const rules = [{ tab: 'broadcast', category: 'log', ids: [], recordId: 'recent', sequence: 10 },
+    { tab: 'broadcast', category: 'log', ids: ['country:A'] }]
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
+    point: { through: 12 }, prefs: { auto: {} }, chat: () => chat,
+    saveChat(patch) { chat = { ...chat, ...patch } },
+    autoRules: () => rules, refreshAuto() {}, render() {},
+  })
+  await panel.change({ dataset: { hvSetting: 'use-auto' }, checked: false })
+  assert.equal(chat.useAuto, false)
+  assert.deepEqual(chat.pausedAuto, [rules[0], { ...rules[1], throughSeq: 12 }])
+  assert.deepEqual(chat.picks, [{ id: 'manual' }])
+  await panel.change({ dataset: { hvSetting: 'use-auto' }, checked: true })
+  assert.equal(chat.useAuto, true)
+  assert.equal(chat.enabled, true)
+  assert.deepEqual([chat.pausedAuto, chat.picks, chat.exclude, chat.groups, chat.excludeGroups, chat.decisions], [[], [], [], [], [], []])
+})
+
+test('AI preview rolls the default event selection forward while preserving manual additions and exclusions', async () => {
+  const point = { streamId: 'fixture', semanticRevision: 'sem-fixture', through: 3, origin: 'save', revision: 1 }
+  const events = ['第一条事件', '第二条事件', '第三条事件', '第四条事件'].map((title, i) => ({
+    recordId: 'event-' + (i + 1), seq: i + 1, category: 'log', kind: 'mod_event', title,
+    payload: { definitionStatus: 'missing' }, source: 'game_log',
+  }))
+  const base = { tab: 'broadcast', category: 'log', semanticRevision: point.semanticRevision, ids: [] }
+  const chat = { binding: 'fixture', useAuto: true, enabled: true, picks: [], exclude: [], groups: [], excludeGroups: [], decisions: [] }
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
+    point, online: true, generating: null, prefs: { auto: { scope: 'world', log: true, logCount: 2 }, windowInterval: 'pull', windowStep: 1 },
+    names, connection: new AbortController(), chat: () => chat, watches: () => [], render() {}, updatePrompt() {},
+    api: {
+      base: 'tavern-hoi4:test', limitTransfer() {},
+      async *pages(_path, query) { yield { items: events.filter((row) => row.seq > query.after && row.seq <= query.throughSeq) } },
+      async record(id) { return events.find((row) => row.recordId === id) },
+    },
+  })
+  await panel.prepare(true)
+  assert.equal(panel.prepared.count, 2)
+  assert.match(panel.previewText(), /第二条事件/)
+  assert.match(panel.previewText(), /第三条事件/)
+  assert.doesNotMatch(panel.previewText(), /第一条事件|第四条事件/)
+  chat.decisions = [{ rule: { ...base, recordId: 'event-1' }, checked: true },
+    { rule: { ...base, recordId: 'event-3' }, checked: false }]
+  panel.point = { ...point, through: 4 }
+  await panel.prepare(true)
+  assert.equal(panel.prepared.count, 2)
+  assert.match(panel.previewText(), /第一条事件/)
+  assert.match(panel.previewText(), /第四条事件/)
+  assert.doesNotMatch(panel.previewText(), /第二条事件|第三条事件/)
+  assert.equal(panel.contextText(), panel.previewText())
+})
+
+test('automatic changes use the requested recent pull or game windows independently of the open window', async () => {
+  const past = [{ fromRevision: 1, toRevision: 2 }, { fromRevision: 2, toRevision: 3 }, { fromRevision: 3, toRevision: 4 }]
+  const point = { streamId: 'fixture', semanticRevision: 'sem-fixture', revision: 4, gameTime: '1962-04-21T05:00' }
+  const prefs = { auto: { scope: 'world', diff: true, changeCount: 2 }, windowInterval: 'pull', windowStep: 1,
+    lastPoint: { comparisons: past } }
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
+    point, prefs, connection: new AbortController(), watches: () => [],
+    api: { base: 'tavern-hoi4:test', limitTransfer() {} }, chat: () => ({ useAuto: true }),
+    selectedWindow: { changeRequest: past[0] },
+    async readWindows(_point, end, count) {
+      assert.equal(end, point.gameTime)
+      assert.equal(count, 2)
+      return { items: [{ changeRequest: past[1] }, { changeRequest: { fromRevision: 3, toRevision: 3 } },
+        { changeRequest: past[2], fromSampleTime: '1962-04-20T05:00', toSampleTime: point.gameTime }] }
+    },
+  })
+  assert.deepEqual((await panel.loadAuto()).map((rule) => rule.comparison), past.slice(1))
+  prefs.windowInterval = 'day'
+  const gameWindows = await panel.loadAuto()
+  assert.equal(gameWindows.length, 1)
+  assert.equal(gameWindows[0].comparison.toRevision, 4)
+  assert.equal(gameWindows[0].comparison.fromTime, '1962-04-20T05:00')
+})
+
 test('current-data panels read all value pages while changes honor the requested retention', async () => {
   const point = { through: 77 }
   const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
@@ -285,4 +415,21 @@ test('a checkbox scope includes later pages for the same directory search, witho
   const decisions = updateDecisions([], root, true)
   assert.equal(checkboxState(decisions, late), 'all')
   assert.equal(checkboxState(decisions, unrelated), 'none')
+})
+
+test('field kinds from the catalogue name and select every field of that kind', async () => {
+  const { fieldKind, fieldMatches } = await import('../src/hoi4-v2.ts')
+  const { covers } = await import('../src/hoi4-selection.ts')
+  assert.equal(fieldKind('country.flag@GER.x'), 'country.flag@*.x')
+  assert.equal(fieldKind('state.variable.a@1.b@FRA'), 'state.variable.a@*.b@*')
+  assert.equal(fieldKind('state.owner'), 'state.owner')
+  assert.equal(fieldMatches('country.flag@*.x', 'country.flag@GER.x'), true)
+  assert.equal(fieldMatches('country.flag@*.x', 'country.flag@GER.y'), false)
+  assert.equal(fieldMatches('country.flag@GER.x', 'country.flag@FRA.x'), false)
+  const kinds = { fields: new Map([['country.flag@*.x', { fieldId: 'country.flag@*.x', originalKey: 'flag@*', displayName: '国家标记', group: 'country' }]]), subjects: new Map() }
+  assert.equal(labelField('country.flag@GER.x', kinds, '').name, '国家标记')
+  const rule = { tab: 'data', ids: [], field: 'country.flag@*.x' }
+  assert.equal(covers(rule, { ...rule, field: 'country.flag@GER.x' }), true)
+  assert.equal(covers(rule, { ...rule, field: 'country.other' }), false)
+  assert.equal(covers({ ...rule, field: 'country.flag@GER.x' }, rule), false)
 })

@@ -1,7 +1,8 @@
 import type { StContext } from './types'
 import type { Hoi4MapIdentity } from './hoi4-map'
 import { esc } from './overlay-dialogs'
-import { bridgeAddress, Hoi4V2, pointAt, type Broadcast, type Checkpoint, type Field, type Point,
+import { bridgeAddress, fieldKind, fieldMatches, Hoi4V2, pointAt, tavernConnection, tavernConnectionMessage,
+  type TavernConnection, type SharedDirectories, type Broadcast, type Checkpoint, type Field, type Point, type PositionQuery,
   type Preferences, type Query, type Reading, type Status, type Subject, type Timing, type UpdateMode,
   type SemanticGroup, type SemanticRegion, type SemanticPartition, type SemanticBinding, type SemanticChange, type GameWindow } from './hoi4-v2'
 import { bindingTitle, kinds, labelField, labelPoint, labelSubject, panelTitle, readableChange, readableReading,
@@ -13,28 +14,36 @@ const KEY = 'tavern-map-hoi4-v2'
 const LEGACY_KEY = 'tavern-map-hoi4'
 const CREDENTIAL_KEY = 'tavern-map.hoi4.v2.connection'
 type SourceTab = 'data' | 'broadcast'
-type Tab = SourceTab | 'overlay' | 'settings'
+type Tab = SourceTab | 'overlay' | 'connection' | 'settings'
+type ConnectionMode = 'local' | 'shared' | 'remote'
+const sharedFields = ['userDataDir', 'gameDir', 'workshopDir'] as const
 type Scope = 'player' | 'role' | 'watch' | 'world' | string
-type Auto = { scope: Scope; data: boolean; log: boolean; diff: boolean; raw: boolean; field?: string }
+type Auto = { scope: Scope; data: boolean; log: boolean; diff: boolean; raw: boolean; field?: string
+  logCount?: number; changeCount?: number; panels?: { id: string; name: string }[] }
 type QuerySelection = SelectionRule & { group?: string; mapped?: boolean }
 type ScopeObject = Subject & { relations?: string[] }
 type Pick = { id: string; tab: SourceTab; subject?: string; field?: string; rule?: QuerySelection }
-type Prefs = Preferences & { url: string; watches: Record<string, Subject[]>; auto: Auto; maxChars: number; feedPageSize: number
-  lastPoint?: { base: string; point: Point; comparison?: Comparison }
+type Prefs = Preferences & { url: string; watches: Record<string, Subject[]>; auto: Auto; maxChars: number; feedPageSize: number; objectPageSize: number
+  connectionMode?: ConnectionMode
+  lastPoint?: { base: string; point: Point; comparison?: Comparison; comparisons?: Comparison[] }
   windowInterval: 'pull' | 'hour' | 'day' | 'month'; windowStep: number; retention: Record<string, number> }
-type Chat = { binding: string; location: Subject | null; enabled: boolean; picks: Pick[]; exclude: string[]; groups: QuerySelection[]; excludeGroups: QuerySelection[]; decisions?: SelectionDecision[] }
+type Chat = { binding: string; location: Subject | null; enabled: boolean; picks: Pick[]; exclude: string[]; groups: QuerySelection[]; excludeGroups: QuerySelection[]; decisions?: SelectionDecision[]
+  useAuto?: boolean; pausedAuto?: QuerySelection[] }
 type Item = Reading | Broadcast
 type List = { entries: Item[]; next?: string; through: number; loaded?: number; oldest?: number; total?: number; done: boolean }
 type PanelBlock = { children: SemanticGroup[]; main: List; extended: List }
 type Host = {
   context: () => StContext; open: (panel: HTMLElement) => void; close: () => void
-  realityChanged?: () => void; positionObject?: () => Subject | undefined; overlay?: () => HTMLElement;
+  realityChanged?: () => void; position?: () => PositionQuery | undefined; overlay?: () => HTMLElement;
   changed: () => void; enabled: () => boolean; preview: () => void; notice: (message: string) => void
 }
-const scopes = [['player', '我的国家'], ['role', '地图上的我'], ['follow', '跟随游戏'], ['watch', '星标关注'], ['world', '全部对象']] as const
-const tabs = [['data', '当前数据'], ['broadcast', '广播'], ['overlay', '叠加层'], ['settings', '设置']] as const
+const scopes = [['player', '我的国家'], ['role', '地图上的我'], ['watch', '星标关注'], ['world', '全部对象']] as const
+const tabs = [['data', '当前数据'], ['broadcast', '广播'], ['overlay', '叠加层'], ['connection', '连接'], ['settings', '设置']] as const
+const isSourceTab = (tab: Tab): tab is SourceTab => tab === 'data' || tab === 'broadcast'
 const PAGE = 150
 const GROUP_PAGE = 40
+const OBJECT_PAGE_SIZES = [20, GROUP_PAGE, 80]
+const GLOBAL_OBJECT: Subject = { subjectId: 'global', gameId: 'global', kind: 'global', name: '全局资料' }
 const MAX_VISIBLE = 500
 const PREVIEW_ITEMS = 3000
 const PREVIEW_CHARS = 2_000_000
@@ -70,16 +79,18 @@ export class Hoi4Panel {
   private point: Point | null = null
   private player: string | null = null
   private opened = false
-  private tab: Tab = 'settings'
+  private tab: Tab = 'connection'
   private scope: Scope = 'player'
   private mappedState: Subject | null = null
   private category = 'log'
   private object: ScopeObject | null = null
-  private positionObjects: ScopeObject[] = []
+  private positionResult?: { key: string; subjects: Subject[]; note: string; reusable: boolean }
   private partition = 'country'
   private partitions: SemanticPartition[] = []
   private objects: ScopeObject[] = []
   private objectCursor?: string
+  private objectPage = 0
+  private objectsReady = false
   private objectSearch = ''
   private objectFilter = ''
   private groupSearch = ''
@@ -111,17 +122,26 @@ export class Hoi4Panel {
   private detailRequest = new AbortController()
   private pollTimer?: number
   private address: string
+  private connectionMode: ConnectionMode
+  private localConnection?: TavernConnection
+  private sharedConnection?: TavernConnection
+  private sharedDirectories: SharedDirectories = { userDataDir: '' }
+  private editingSharedDirectories = false
+  private gameDirectory = ''
+  private showGameDirectory = false
   private token = ''
   private rememberToken = false
   private savedCredential?: { base: string; token: string }
   private triedSavedConnection = false
   private connecting?: AbortController
-  private editor: 'location' | 'watch' | 'field' | 'auto-field' | null = null
+  private editor: 'location' | 'watch' | 'field' | 'auto-field' | 'auto-panel' | null = null
   private query = ''
-  private results: (Subject | Field)[] = []
+  private results: (Subject | Field | SemanticGroup)[] = []
   private searchCursor?: string
   private detail?: { id: string; item: Item; loaded?: Broadcast; note?: string }
   private draftAuto: Auto | null = null
+  private autoCache?: { key: string; rules: QuerySelection[] }
+  private autoRequest?: { key: string; promise: Promise<QuerySelection[]> }
   private preparation?: AbortController
   private prepared?: { key: string; point: Point; text: string; count: number; previewed: boolean }
   private generating: string | null = null
@@ -136,11 +156,14 @@ export class Hoi4Panel {
     this.prefs = {
       url: saved?.url ?? old?.url ?? '', timing: saved?.timing === 'A' || saved?.timing === 'C' ? saved.timing : 'B',
       updateMode: saved?.updateMode === 'manual' ? 'manual' : 'auto', watches: saved?.watches ?? {},
-      auto: saved?.auto ?? { scope: 'player', data: false, log: false, diff: false, raw: false },
+      auto: saved?.auto ? { ...saved.auto, scope: saved.auto.scope === 'follow' ? 'player' : saved.auto.scope }
+        : { scope: 'player', data: false, log: false, diff: false, raw: false },
       maxChars: saved?.maxChars ?? 0, feedPageSize: limitCount(saved?.feedPageSize ?? PAGE, PAGE),
+      objectPageSize: OBJECT_PAGE_SIZES.find((size) => size === saved?.objectPageSize) ?? GROUP_PAGE,
       windowInterval: ['hour', 'day', 'month'].includes(saved?.windowInterval ?? '') ? saved!.windowInterval! : 'pull',
       windowStep: limitCount(saved?.windowStep ?? 1, 1), retention: saved?.retention ?? {},
       lastPoint: saved?.lastPoint,
+      connectionMode: saved?.connectionMode,
     }
     this.pageVisible = this.prefs.feedPageSize
     this.address = this.prefs.url
@@ -151,13 +174,15 @@ export class Hoi4Panel {
       }
     } catch { /* A blocked or damaged storage entry must not prevent a session connection. */ }
     if (!this.address && this.savedCredential) this.address = this.savedCredential.base
+    this.connectionMode = saved?.connectionMode === 'local' || saved?.connectionMode === 'shared' || saved?.connectionMode === 'remote'
+      ? saved.connectionMode : this.address ? 'remote' : 'local'
     this.rememberToken = !!this.credentialForAddress()
     this.button.type = 'button'
     this.button.className = 'tm-dock-button'
     this.button.textContent = '游戏监听'
     this.button.setAttribute('aria-controls', 'tm-hoi4-panel')
     this.button.setAttribute('aria-expanded', 'false')
-    this.button.addEventListener('click', () => this.opened ? this.close() : this.show(this.point ? 'data' : 'settings'))
+    this.button.addEventListener('click', () => this.opened ? this.close() : this.show(this.point ? 'data' : 'connection'))
     this.element.id = 'tm-hoi4-panel'
     this.element.className = 'tm-hoi4 tm-hoi-v2'
     this.element.setAttribute('aria-label', '游戏监听 · 钢铁雄心 IV')
@@ -192,6 +217,14 @@ export class Hoi4Panel {
         }
       }
       if (field.dataset.hvSetting === 'token') this.token = field.value
+      if (field.dataset.hvSetting === 'game-directory') this.gameDirectory = field.value
+      const sharedField = sharedFields.find(key => field.dataset.hvSetting === 'shared-' + key)
+      if (sharedField) {
+        this.sharedDirectories[sharedField] = field.value
+        this.editingSharedDirectories = true
+        const connect = this.element.querySelector<HTMLButtonElement>('[data-hv-action="submit-shared"]')
+        if (connect) connect.disabled = !this.sharedDirectories.userDataDir.trim()
+      }
       if (field.dataset.hvSetting === 'query') this.query = field.value
       if (field.dataset.hvSetting === 'object-search') this.objectSearch = field.value
       if (field.dataset.hvSetting === 'group-search') this.groupSearch = field.value
@@ -208,6 +241,14 @@ export class Hoi4Panel {
         event.preventDefault()
         void this.search().catch((error) => this.report(error))
       }
+      if (event.key === 'Enter' && (event.target as HTMLElement).dataset.hvSetting === 'game-directory') {
+        event.preventDefault()
+        void this.click('submit-game-directory', '').catch((error) => this.report(error))
+      }
+      if (event.key === 'Enter' && (event.target as HTMLElement).dataset.hvSetting?.startsWith('shared-')) {
+        event.preventDefault()
+        void this.click('submit-shared', '').catch((error) => this.report(error))
+      }
     })
   }
 
@@ -222,8 +263,7 @@ export class Hoi4Panel {
     if (!this.semantic()) throw new Error('请先连接支持游戏分组的 Windows 桥。')
     const partition = partitionOf(region.subjectId)
     if (this.partition !== partition) {
-      this.objects = []
-      this.objectCursor = undefined
+      this.resetObjects()
       this.objectSearch = ''
       this.objectFilter = ''
     }
@@ -233,7 +273,13 @@ export class Hoi4Panel {
   }
 
   positionChanged(): void {
-    if (this.opened && this.semantic() && this.scope === 'role' && !this.object && this.tab !== 'settings' && this.tab !== 'overlay') {
+    this.positionResult = undefined
+    if (this.prefs.auto.scope === 'role') {
+      this.invalidate()
+      this.updatePrompt()
+      this.refreshAuto()
+    }
+    if (this.opened && this.semantic() && this.scope === 'role' && !this.object && isSourceTab(this.tab)) {
       this.enterObject(null)
       void this.load().catch((error) => this.report(error))
     }
@@ -257,7 +303,9 @@ export class Hoi4Panel {
     this.button.setAttribute('aria-expanded', 'true')
     this.host.open(this.element)
     this.render()
-    if (tab === 'settings' && !this.api && !this.triedSavedConnection && this.credentialForAddress()) {
+    if (tab === 'data' || tab === 'broadcast') this.refreshAuto()
+    if (tab === 'connection' && !this.api && !this.triedSavedConnection &&
+      (this.connectionMode !== 'remote' || this.credentialForAddress())) {
       void this.connect(false).catch((error) => this.report(error))
     }
     if ((tab === 'data' || tab === 'broadcast') && (!this.list.entries.length || this.semantic())) void this.load().catch((error) => this.report(error))
@@ -311,6 +359,7 @@ export class Hoi4Panel {
     this.invalidate()
     this.generating = null
     this.scope = 'player'
+    this.resetObjects()
     this.enterObject(null)
     this.close(false)
     this.resetView()
@@ -330,7 +379,8 @@ export class Hoi4Panel {
   private saveChat(patch: Partial<Chat>): void {
     const ctx = this.host.context()
     if (!ctx.chatMetadata || !this.binding()) return
-    ctx.chatMetadata[KEY] = { ...this.chat(), ...patch, binding: this.binding() }
+    const chat = this.chat()
+    ctx.chatMetadata[KEY] = { ...chat, useAuto: this.usingAuto(chat), ...patch, binding: this.binding() }
     if (ctx.saveMetadataDebounced) ctx.saveMetadataDebounced()
     else void ctx.saveMetadata?.()
     this.invalidate()
@@ -349,7 +399,9 @@ export class Hoi4Panel {
   }
 
   private key(): string {
-    return JSON.stringify([this.binding(), this.prefs.auto, this.prefs.maxChars, this.watches(), this.chat()])
+    return JSON.stringify([this.binding(), this.prefs.auto, this.prefs.windowInterval, this.prefs.windowStep,
+      this.prefs.maxChars, this.watches(), this.chat(),
+      this.prefs.auto.scope === 'role' ? this.positionKey() : undefined])
   }
 
   previewText(): string {
@@ -411,38 +463,83 @@ export class Hoi4Panel {
     this.triedSavedConnection = true
   }
 
-  private async connect(probe: boolean): Promise<void> {
+  private async connect(probe: boolean, retry = false, directory?: string | SharedDirectories): Promise<void> {
     if (this.connecting) return
     if (!probe) this.triedSavedConnection = true
-    const token = this.token.trim() || this.credentialForAddress() || ''
-    const api = new Hoi4V2(this.address.trim(), token)
+    const local = this.connectionMode !== 'remote'
+    const shared = this.connectionMode === 'shared'
+    const token = local ? '' : this.token.trim() || this.credentialForAddress() || ''
     const attempt = new AbortController()
     this.connecting = attempt
+    this.render()
+    let api: Hoi4V2
     let status: Status
     try {
+      if (local) {
+        const headers = this.host.context().getRequestHeaders
+        if (!headers) throw new Error('当前酒馆环境没有本机连接入口，可以使用远程连接。')
+        const deadline = Date.now() + 30_000
+        const signal = AbortSignal.any([attempt.signal, AbortSignal.timeout(35_000)])
+        let connection = await tavernConnection(signal, directory ? headers : undefined, directory, shared)
+        const waiting = (state: TavernConnection) => state.status === 'starting' || state.status === 'probe_timeout'
+        if (!shared && retry && !directory && !waiting(connection) && !['ready', 'disabled', 'access_denied'].includes(connection.status)) {
+          connection = await tavernConnection(signal, headers)
+        }
+        while (waiting(connection) && Date.now() < deadline) {
+          this.notice = tavernConnectionMessage(connection)
+          this.render()
+          await new Promise(resolve => setTimeout(resolve, 750))
+          connection = await tavernConnection(signal, undefined, undefined, shared)
+        }
+        if (shared) {
+          this.sharedConnection = connection
+          if (connection.directories && (!this.editingSharedDirectories || (directory && connection.status === 'ready'))) {
+            this.sharedDirectories = connection.directories
+            this.editingSharedDirectories = false
+          }
+        } else this.localConnection = connection
+        if (connection.status !== 'ready' || !connection.instanceId) {
+          this.notice = tavernConnectionMessage(connection)
+          return
+        }
+        api = new Hoi4V2('', '', { instanceId: connection.instanceId, headers, shared })
+      } else {
+        api = new Hoi4V2(this.address.trim(), token)
+      }
       status = await api.connect(AbortSignal.any([attempt.signal, AbortSignal.timeout(12_000)]))
       attempt.signal.throwIfAborted()
-    } finally { this.connecting = undefined }
-    if (probe) { this.notice = status.streamId ? 'v2 连接及认证通过。' : 'v2 连接通过，等待战役。'; this.render(); return }
-    let credentialNotice = ''
-    try {
-      if (this.rememberToken) {
-        const saved = { base: api.base, token }
-        localStorage.setItem(CREDENTIAL_KEY, JSON.stringify(saved))
-        this.savedCredential = saved
-      } else if (this.savedCredential?.base === api.base) {
-        this.forgetCredential()
-      }
-    } catch {
-      credentialNotice = '本次连接成功，但酒馆无法更新本机保存的令牌。'
+    } finally {
+      this.connecting = undefined
+      this.render()
     }
-    this.address = api.base
-    if (this.savedCredential?.base === api.base) this.token = ''
+    if (probe) {
+      this.notice = local && this.localConnection ? tavernConnectionMessage(this.localConnection)
+        : status.streamId ? 'v2 连接及认证通过。' : 'v2 连接通过，等待战役。'
+      this.render()
+      return
+    }
+    let credentialNotice = ''
+    if (!local) {
+      try {
+        if (this.rememberToken) {
+          const saved = { base: api.base, token }
+          localStorage.setItem(CREDENTIAL_KEY, JSON.stringify(saved))
+          this.savedCredential = saved
+        } else if (this.savedCredential?.base === api.base) {
+          this.forgetCredential()
+        }
+      } catch {
+        credentialNotice = '本次连接成功，但酒馆无法更新本机保存的令牌。'
+      }
+      this.address = api.base
+      if (this.savedCredential?.base === api.base) this.token = ''
+      this.prefs.url = api.base
+    }
     this.connection.abort()
     this.connection = new AbortController()
     this.api = api
     this.online = true
-    this.prefs.url = api.base
+    this.prefs.connectionMode = this.connectionMode
     this.savePrefs()
     this.notice = ''
     this.status = status
@@ -453,7 +550,7 @@ export class Hoi4Panel {
     this.names.subjects.clear()
     this.invalidate()
     this.resetView()
-    this.tab = 'data'
+    this.tab = shared ? 'connection' : 'data'
     try {
       if (status.streamId) {
         const saved = this.prefs.lastPoint
@@ -475,25 +572,31 @@ export class Hoi4Panel {
     if (!this.api) return
     this.pollTimer = window.setTimeout(() => {
       void this.poll(false).catch((error) => this.report(error)).finally(() => this.schedule())
-    }, this.prefs.timing === 'A' && this.prefs.updateMode === 'auto' ? 1_000 : 2_000)
+    }, this.effectiveTiming() === 'A' && this.prefs.updateMode === 'auto' ? 1_000 : 2_000)
+  }
+
+  private effectiveTiming(): Timing {
+    return this.status?.coverage.sharedSource && this.prefs.timing === 'B' ? 'A' : this.prefs.timing
   }
 
   private async selectPoint(status: Status, initial: boolean, manual: boolean, signal: AbortSignal): Promise<Point | undefined> {
     const api = this.api
     if (!api || !status.streamId) return
+    const timing = this.effectiveTiming()
+    if (status.coverage.sharedSource?.status === 'disconnected' && this.point) return
     if (manual) {
       // /v2/update uses the bridge's shared timing setting. Change it only in response to an explicit request.
-      if (status.settings.timing !== this.prefs.timing || status.settings.updateMode !== this.prefs.updateMode) {
-        await api.json('/v2/settings', signal, {}, { timing: this.prefs.timing, updateMode: this.prefs.updateMode })
+      if (status.settings.timing !== timing || status.settings.updateMode !== this.prefs.updateMode) {
+        await api.json('/v2/settings', signal, {}, { timing, updateMode: this.prefs.updateMode })
       }
       const update = await api.json<{ checkpoint?: Checkpoint; streamId: string; settings?: Preferences }>('/v2/update', signal, {}, {})
       if (update.streamId !== status.streamId) throw new Error('游戏刚切换了战役，请再次更新。')
-      if (update.settings?.timing !== this.prefs.timing) throw new Error('Windows 的更新时机刚被改动，请再试一次。')
+      if (update.settings?.timing !== timing) throw new Error('桥接的更新时机刚被改动，请再试一次。')
       if (update.checkpoint) return pointAt(status, update.checkpoint)
       status = await api.status(signal)
     }
-    if (this.prefs.timing === 'A') return pointAt(status)
-    if (this.prefs.timing === 'C') {
+    if (timing === 'A') return pointAt(status)
+    if (timing === 'C') {
       const saved = await api.newestCheckpoint(status, 'save', signal)
       return saved ? pointAt(status, saved) : initial ? pointAt(status, undefined, true) : undefined
     }
@@ -517,16 +620,21 @@ export class Hoi4Panel {
     try {
       const status = await api.status(signal)
       if (generation.aborted) return
+      const previousShare = this.status?.coverage.sharedSource
+      const shared = status.coverage.sharedSource
+      const connectionChanged = shared && (JSON.stringify(previousShare) !== JSON.stringify(shared) ||
+        this.status?.gameTime !== status.gameTime || this.status?.coverage.semanticGroups?.status !== status.coverage.semanticGroups?.status)
       this.status = status
       this.online = true
       if (manual || this.prefs.updateMode === 'auto') {
         const next = await this.selectPoint(status, !this.point, manual, signal)
-        if (manual && this.prefs.timing === 'C' && this.point?.checkpoint === next?.checkpoint) {
+        if (manual && this.effectiveTiming() === 'C' && next && this.point?.checkpoint === next.checkpoint) {
           this.notice = '已请求检查存档。发现新存档后可再次更新。'
           this.render()
         } else if (next) await this.applyPoint(next)
       }
       this.host.realityChanged?.()
+      if (connectionChanged && this.tab === 'connection') this.render()
       this.renderStatus()
       this.updatePrompt()
     } catch (error) {
@@ -556,17 +664,21 @@ export class Hoi4Panel {
     const oldBinding = this.binding()
     const changedStream = previous?.streamId !== next.streamId
     const changedSemantics = previous?.semanticRevision !== next.semanticRevision
+    if (changedStream || changedSemantics || previous?.revision !== next.revision) this.resetObjects()
+    const saved = this.prefs.lastPoint
+    const sameCampaign = saved?.base === api.base && saved.point.streamId === next.streamId
+    let comparisons = sameCampaign ? [...(saved.comparisons ?? (saved.comparison ? [saved.comparison] : []))] : []
     if (previous && changedStream) this.lastComparison = undefined
     if (!changedStream && previous?.revision != null && next.revision != null && previous.revision < next.revision) {
       this.lastComparison = { fromRevision: previous.revision, toRevision: next.revision,
         fromTime: previous.gameTime, toTime: next.gameTime }
+      comparisons = [...comparisons.filter((item) => item.toRevision !== next.revision), this.lastComparison].slice(-MAX_VISIBLE)
     }
     if (changedStream || previous?.catalogueRevision !== next.catalogueRevision) { this.names.fields.clear(); this.catalogues.clear() }
     if (changedStream || changedSemantics) {
       this.enterObject(null)
       this.partitions = []
       this.windowAnchors.clear()
-      this.objects = []
       this.scope = 'player'
       this.objectFilter = ''
       this.objectSearch = ''
@@ -605,7 +717,7 @@ export class Hoi4Panel {
     } else appendLog = false
     this.point = next
     this.player = player
-    this.prefs.lastPoint = { base: api.base, point: next, comparison: this.lastComparison }
+    this.prefs.lastPoint = { base: api.base, point: next, comparison: this.lastComparison, comparisons }
     this.host.realityChanged?.()
     this.savePrefs()
     this.notice = ''
@@ -613,7 +725,8 @@ export class Hoi4Panel {
     else if (!this.prepared?.previewed && !this.generating) this.prepared = undefined
     if (!appendLog && !keepData) this.resetView()
     this.updatePrompt()
-    if (this.opened && this.tab !== 'settings' && !appendLog && !keepData) {
+    this.refreshAuto()
+    if (this.opened && isSourceTab(this.tab) && !appendLog && !keepData) {
       void this.load().catch((error) => this.report(error))
     } else this.render()
   }
@@ -641,7 +754,11 @@ export class Hoi4Panel {
     if (scope === 'world') return []
     if (scope === 'player') return this.player ? ['country:' + this.player] : null
     if (scope === 'role') {
-      const subject = this.host.positionObject?.() ?? (this.semantic() ? undefined : this.chat().location)
+      if (this.semantic()) {
+        const ids = this.currentPositionResult()?.subjects.map(subject => subject.subjectId)
+        return ids?.length ? ids : null
+      }
+      const subject = this.chat().location
       return subject ? [subject.subjectId] : null
     }
     if (scope === 'follow') return null
@@ -664,7 +781,8 @@ export class Hoi4Panel {
   }
 
   private directory(): Directory | undefined {
-    if (this.scope === 'world') return { partition: this.partition, search: this.objectFilter || undefined }
+    if (this.scope === 'world') return { partition: this.partition, search: this.objectFilter || undefined,
+      includeGlobal: this.matchesGlobal() }
     if (this.scope === 'player' && this.player && ['state', 'province', 'strategic_region'].includes(this.partition))
       return { partition: this.partition, country: 'country:' + this.player, search: this.objectFilter || undefined }
   }
@@ -673,44 +791,73 @@ export class Hoi4Panel {
     let rows: Subject[] = []
     if (this.scope === 'watch') rows = this.watches()
     if (this.scope === 'player' && this.country()) rows = [this.country()!]
-    if (this.scope === 'role') rows = this.positionObjects ?? []
-    if (this.scope === 'follow' && this.status?.coverage.gameFollow?.subject)
-      rows = [this.status.coverage.gameFollow.subject]
-    return rows.filter((row) => directoryMatches({ partition: this.partition }, row))
+    if (this.scope === 'role') rows = this.currentPositionResult()?.subjects ?? []
+    return rows.filter((row) => directoryMatches({ partition: this.partition, search: this.objectFilter || undefined }, row))
+  }
+
+  private matchesGlobal(): boolean {
+    return this.scope === 'world' && directoryMatches({ partition: 'global', search: this.objectFilter || undefined }, GLOBAL_OBJECT)
+  }
+
+  private positionKey(): string | undefined {
+    const point = this.point
+    const source = this.sourceIdentity()
+    const place = this.host.position?.()
+    if (!place || !source || !point) return
+    return JSON.stringify([source.api.base, source.playsetId, source.mapId, point.streamId, point.semanticRevision,
+      place.lng, place.lat, this.partition, this.partition === 'country' ? point.revision : null])
+  }
+
+  private currentPositionResult(): typeof this.positionResult {
+    return this.positionResult?.key === this.positionKey() ? this.positionResult : undefined
+  }
+
+  private async positionCountries(provinces: Subject[], point: Point, api: Hoi4V2, signal: AbortSignal): Promise<Subject[]> {
+    if (point.revision == null) return []
+    const query = this.semanticQuery(point)
+    const owner = async (id: string, fieldId: string) => {
+      const page = await api.page<Reading>('/v2/readings', { ...query, subjectId: id, fieldId, limit: 1 }, signal)
+      const value = page.items[0]?.value
+      return value && ['present', 'derived'].includes(value.status) ? value.text : undefined
+    }
+    const tags = await Promise.all(provinces.map(async province =>
+      await owner(province.subjectId, 'province.owner') ||
+      (province.parentId ? await owner(province.parentId, 'state.owner') : undefined)))
+    const subjects: Subject[] = []
+    for (const tag of new Set(tags.filter(Boolean))) {
+      const id = 'country:' + tag
+      const page = await api.page<Subject>('/v2/subjects', { streamId: point.streamId, kind: 'country', q: id, limit: GROUP_PAGE }, signal)
+      const country = page.items.find(item => item.subjectId === id)
+      if (country) subjects.push(country)
+    }
+    return subjects
   }
 
   private async positionDirectory(point: Point, signal: AbortSignal): Promise<void> {
-    this.positionObjects = []
-    const place = this.host.positionObject?.()
-    if (!place) return
-    const partition = partitionOf(place.subjectId)
-    if (partition === this.partition) { this.positionObjects = [place]; return }
-    const api = this.api!
-    const query = this.semanticQuery(point)
-    if (this.partition === 'state' && partition === 'province') {
-      const child = await api.page<SemanticRegion>('/v2/semantics', { ...query, kind: 'region', regionId: place.subjectId, limit: 1 }, signal)
-      const parent = child.items[0]?.parentRegionId
-      if (!parent) return
-      const region = await api.page<SemanticRegion>('/v2/semantics', { ...query, kind: 'region', regionId: parent, limit: 1 }, signal)
-      signal.throwIfAborted()
-      this.positionObjects = region.items.map((row) => this.regionObject(row))
-    } else if (this.partition === 'country' && (partition === 'state' || partition === 'province')) {
-      const owners = await api.page<Reading>('/v2/readings', { ...query, subjectId: place.subjectId, fieldId: partition + '.owner', limit: 1 }, signal)
-      const owner = owners.items[0]?.value.text
-      if (!owner) return
-      const page = await api.page<Subject>('/v2/subjects', { streamId: point.streamId, kind: 'country', q: 'country:' + owner, limit: GROUP_PAGE }, signal)
-      signal.throwIfAborted()
-      this.positionObjects = page.items.filter((row) => row.subjectId === 'country:' + owner)
-    } else if (this.partition === 'strategic_region') {
-      const page = await api.page<{ regionId: string }>('/v2/semantics', { ...query, kind: 'membership',
-        partitionId: 'strategic_region', subjectId: place.subjectId, limit: GROUP_PAGE }, signal)
-      const linked = await Promise.all([...new Set(page.items.map((item) => item.regionId))].map(async (id) => {
-        const result = await api.page<SemanticRegion>('/v2/semantics', { ...query, kind: 'region', regionId: id, limit: 1 }, signal)
-        return result.items.map((region) => this.regionObject(region))
-      }))
-      signal.throwIfAborted()
-      this.positionObjects = linked.flat()
+    const key = this.positionKey()
+    const source = this.sourceIdentity()
+    const place = this.host.position?.()
+    const partition = this.partition
+    if (!key || !source || !place || !point.semanticRevision || this.currentPositionResult()?.reusable) return
+    const located = await source.api.locate(place, { streamId: point.streamId, semanticRevision: point.semanticRevision,
+      playsetId: source.playsetId, mapId: source.mapId }, signal)
+    signal.throwIfAborted()
+    if (key !== this.positionKey()) return
+    const subjects = partition === 'country' ? await this.positionCountries(located.regions.province, point, source.api, signal)
+      : located.regions[partition] ?? []
+    signal.throwIfAborted()
+    if (key !== this.positionKey()) return
+    const reason: Record<string, string> = {
+      map_not_aligned: '这套地图尚未配准到现实经纬度。',
+      position_index_failed: '桥接没能准备位置索引，请查看桥接状态。',
+      position_index_timeout: '桥接准备位置索引超时。',
+      position_query_timeout: '位置查询超时，可以重新读取。',
     }
+    const note = located.status === 'unavailable' ? reason[located.reason ?? ''] ?? '当前游戏地图还无法查位置。'
+      : located.status === 'outside' ? '当前位置不在这套游戏地图的覆盖内。'
+      : subjects.length === 0 ? '当前游戏资料里，这个位置没有所选区划。'
+      : located.status === 'boundary' ? '当前位置落在区划边界，已列出命中的候选。' : ''
+    this.positionResult = { key, subjects, note, reusable: located.status !== 'unavailable' }
   }
 
   private retentionKey(groupId?: string): string {
@@ -722,16 +869,19 @@ export class Hoi4Panel {
   private comparison(): Comparison | undefined {
     const point = this.point
     if (this.prefs.windowInterval === 'pull') return this.lastComparison?.toRevision === point?.revision ? this.lastComparison : undefined
-    const item = this.selectedWindow
+    return this.windowComparison(this.selectedWindow, point)
+  }
+
+  private windowComparison(item: GameWindow | undefined, point: Point | null): Comparison | undefined {
     const compare = item?.changeRequest
-    if (compare && point?.revision != null && compare.toRevision <= point.revision) return {
+    if (compare && point?.revision != null && compare.toRevision <= point.revision && compare.fromRevision !== compare.toRevision) return {
       ...compare, fromTime: item.fromSampleTime, toTime: item.toSampleTime,
     }
   }
 
   private semanticRule(target?: Subject, group?: SemanticGroup, detail: Partial<SelectionRule> = {}): SelectionRule | undefined {
     const semanticRevision = this.point?.semanticRevision
-    if (!semanticRevision || this.tab === 'settings' || this.tab === 'overlay') return
+    if (!semanticRevision || !isSourceTab(this.tab)) return
     const category = this.tab === 'broadcast' ? this.category : undefined
     const comparison = category === 'diff' ? this.comparison() : undefined
     if (category === 'diff' && (!comparison || comparison.fromRevision === comparison.toRevision)) return
@@ -740,6 +890,7 @@ export class Hoi4Panel {
     return { tab: this.tab, category, semanticRevision, comparison, ids: target ? [target.subjectId] : [],
       via: this.directory(), viaPanelSearch: this.groupFilter || undefined,
       gameGroup: groupId, groupName: groupItem ? panelTitle(groupItem) : undefined,
+      saveSection: groupItem?.readings?.saveSection,
       ancestors: groupId ? this.ancestors(groupId) : undefined,
       tier: category === 'log' ? undefined : 'main', ...detail }
   }
@@ -761,9 +912,13 @@ export class Hoi4Panel {
   }
 
   private async *panelPages(id: string, point: Point, signal: AbortSignal, query?: string, parent?: string): AsyncGenerator<SemanticGroup[]> {
+    if (parent?.startsWith('save:')) return
+    const shared = this.status?.coverage.sharedSource
+    const incomplete = shared && (!shared.definitions?.complete || this.status?.coverage.semanticGroups?.status !== 'available')
+    const source = !parent && (id === 'global' || incomplete) ? 'save' : undefined
     for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { ...this.semanticQuery(point),
       kind: 'group', subjectId: id, parentGroupId: parent, tier: parent || query ? undefined : 'main',
-      q: query, limit: PAGE }, signal)) {
+      source, q: query, limit: PAGE }, signal)) {
       yield page.items.filter((group) => group.availability?.observed && !!panelTitle(group))
     }
   }
@@ -840,59 +995,77 @@ export class Hoi4Panel {
     return { subjectId: region.regionId, kind, gameId, name: region.displayName, parentId: region.parentRegionId }
   }
 
-  private async selectObjects(signal: AbortSignal, more = false): Promise<void> {
-    const directory = this.directory()
-    if (!directory) return
-    const objects = new Map((more ? this.objects : []).map((item) => [item.subjectId, item]))
-    let pages = 0
-    for await (const page of this.directoryPages(directory, this.point!, signal, more ? this.objectCursor : undefined)) {
-      signal.throwIfAborted()
-      for (const row of page.objects) {
-        const existing = objects.get(row.subjectId)
-        objects.set(row.subjectId, { ...row, relations: [...new Set([...(existing?.relations ?? []), ...(row.relations ?? [])])] })
-      }
-      this.objectCursor = page.next
-      if (page.objects.length || ++pages >= 5) break
-    }
-    this.objects = [...objects.values()].slice(-MAX_VISIBLE)
+  private resetObjects(): void {
+    this.objects = []
+    this.objectsReady = false
+    this.objectCursor = undefined
+    this.objectPage = 0
   }
 
-  private async selectWindows(signal: AbortSignal, older = false): Promise<void> {
-    const point = this.point!
-    if (this.prefs.windowInterval === 'pull' || !point.gameTime) return
-    // The API lists windows in ascending time order. Ask for a bounded span ending at this
-    // pull, and let the user move back by one bounded span at a time.
-    const end = older ? this.windows[0]?.startGameTime : point.gameTime
-    if (!end) return
+  private async selectObjects(signal: AbortSignal, index: number): Promise<void> {
+    const directory = this.directory()
+    const size = this.prefs.objectPageSize
+    if (directory && (!this.objectsReady || (this.objectCursor && this.objects.length <= (index + 1) * size))) {
+      const objects = new Map(this.objects.map((item) => [item.subjectId, item]))
+      let next = this.objectCursor
+      for await (const page of this.directoryPages(directory, this.point!, signal, next)) {
+        for (const row of page.objects) {
+          const existing = objects.get(row.subjectId)
+          objects.set(row.subjectId, { ...row, relations: [...new Set([...(existing?.relations ?? []), ...(row.relations ?? [])])] })
+        }
+        next = page.next
+        // One extra object proves the next display page is non-empty, even with filtered API pages.
+        if (objects.size > (index + 1) * size) break
+      }
+      signal.throwIfAborted()
+      this.objects = [...objects.values()]
+      this.objectCursor = next
+      this.objectsReady = true
+    }
+    const count = directory ? this.objects.length : this.localObjects().length
+    this.objectPage = Math.min(index, Math.max(0, Math.ceil(count / size) - 1))
+  }
+
+  private async readWindows(point: Point, end: string, count: number, signal: AbortSignal): Promise<{items: GameWindow[]; anchor?: string}> {
     const interval = this.prefs.windowInterval
     const step = this.prefs.windowStep
-    const key = point.streamId + ':' + interval
+    const key = JSON.stringify([point.streamId, interval, step])
     let anchor = this.windowAnchors.get(key)
     if (!anchor) {
       const first = await this.api!.page<GameWindow>('/v2/windows', { streamId: point.streamId, interval, step, limit: 1 }, signal)
       anchor = first.items[0]?.startGameTime
-      if (!anchor) return
+      if (!anchor) return { items: [] }
       this.windowAnchors.set(key, anchor)
     }
-    if (end <= anchor) { this.windows = []; this.windowCursor = undefined; this.selectedWindow = undefined; return }
+    if (end <= anchor) return { items: [], anchor }
     const to = new Date(end + 'Z')
     const first = new Date(anchor + 'Z')
     let from: Date
     if (interval === 'month') {
       const months = (to.getUTCFullYear() - first.getUTCFullYear()) * 12 + to.getUTCMonth() - first.getUTCMonth()
       from = new Date(first)
-      from.setUTCMonth(first.getUTCMonth() + Math.max(0, Math.floor(months / step) - 12) * step)
+      from.setUTCMonth(first.getUTCMonth() + Math.max(0, Math.floor(months / step) - count) * step)
     } else {
       const stepMs = step * (interval === 'day' ? 86_400_000 : 3_600_000)
-      const slots = Math.max(0, Math.floor((to.getTime() - first.getTime()) / stepMs) - 12)
+      const slots = Math.max(0, Math.floor((to.getTime() - first.getTime()) / stepMs) - count)
       from = new Date(first.getTime() + slots * stepMs)
     }
     const start = from.toISOString().slice(0, 16)
-    const page = await this.api!.page<GameWindow>('/v2/windows', { streamId: point.streamId, interval,
-      step, fromGameTime: start, toGameTime: end, limit: 20 }, signal)
+    const items: GameWindow[] = []
+    for await (const page of this.api!.pages<GameWindow>('/v2/windows', { streamId: point.streamId, interval,
+      step, fromGameTime: start, toGameTime: end, limit: PAGE }, signal)) items.push(...page.items)
     signal.throwIfAborted()
-    this.windows = page.items.filter((item) => !older || item.startGameTime < end)
-    this.windowCursor = this.windows[0]?.startGameTime > anchor ? this.windows[0].startGameTime : undefined
+    return { items, anchor }
+  }
+
+  private async selectWindows(signal: AbortSignal, older = false): Promise<void> {
+    const point = this.point!
+    if (this.prefs.windowInterval === 'pull') return
+    const end = older ? this.windows[0]?.startGameTime : point.gameTime
+    if (!end) return
+    const { items, anchor } = await this.readWindows(point, end, 12, signal)
+    this.windows = items.filter((item) => !older || item.startGameTime < end)
+    this.windowCursor = anchor && this.windows[0]?.startGameTime > anchor ? this.windows[0].startGameTime : undefined
     this.selectedWindow = this.windows.at(-1)
   }
 
@@ -902,14 +1075,17 @@ export class Hoi4Panel {
     const scope = scopedQuery(rule.ids)
     if (rule.category === 'log') {
       for await (const page of api.pages<Broadcast>('/v2/broadcast', { streamId: point.streamId, ...scope,
-        throughSeq: point.through, category: 'log', limit: GROUP_PAGE }, signal))
+        throughSeq: Math.min(rule.throughSeq ?? point.through, point.through), category: 'log', limit: GROUP_PAGE }, signal))
         yield { entries: page.items, next: page.nextCursor ?? undefined }
       return
     }
     if (point.revision == null) return
-    const query: Query = { ...this.semanticQuery(point), ...scope, groupId: rule.gameGroup, fieldId: rule.field, limit: PAGE }
+    const saveSection = rule.saveSection
+    if (saveSection && rule.tier === 'extended') return
+    const query: Query = { ...this.semanticQuery(point), ...scope, groupId: saveSection ? undefined : rule.gameGroup,
+      saveSection, fieldId: rule.field, limit: PAGE }
     const bindings = new Map<string, { binding: SemanticBinding; name: string }>()
-    for await (const page of api.pages<SemanticBinding>('/v2/semantics', { ...this.semanticQuery(point), kind: 'binding',
+    if (!saveSection) for await (const page of api.pages<SemanticBinding>('/v2/semantics', { ...this.semanticQuery(point), kind: 'binding',
       groupId: rule.gameGroup, fieldId: rule.field, subjectId: rule.ids.length === 1 ? rule.ids[0] : undefined, limit: PAGE }, signal)) {
       for (const binding of page.items) {
         const name = bindingTitle(binding)
@@ -922,16 +1098,22 @@ export class Hoi4Panel {
       }
     }
     const presentation = (fieldId: string) => {
+      // 存档分组与它自己的字段同名时，可用分组名。子字段仍须有自己的已知名称。
+      if (saveSection === fieldId && rule.groupName) {
+        const field = labelField(fieldId, this.names, '')
+        return { name: field.known ? field.name : rule.groupName, group: rule.groupName, unit: field.unit }
+      }
       const found = bindings.get(fieldId)
       if (!found || (rule.tier && rule.tier !== found.binding.tier) ||
           (rule.direct && found.binding.groupId !== rule.gameGroup)) return
       return { name: found.name, group: rule.groupName ?? '', unit: found.binding.unit ?? undefined }
     }
     if (rule.tab === 'data') {
-      for await (const page of api.pages<Reading>('/v2/readings', { ...query, tier: rule.tier }, signal)) {
+      for await (const page of api.pages<Reading>('/v2/readings', { ...query, tier: saveSection ? undefined : rule.tier }, signal)) {
+        if (saveSection) await this.fieldsFor(page.items, point, signal, saveSection)
         const entries = page.items.flatMap((row) => {
           const view = presentation(row.fieldId)
-          if (!view && (rule.gameGroup || !labelField(row.fieldId, this.names, '').known)) return []
+          if (!view && ((!saveSection && rule.gameGroup) || !labelField(row.fieldId, this.names, '').known)) return []
           const presented = view ? { ...row, presentation: view } : row
           return readableReading(presented, this.names) ? [presented] : []
         })
@@ -943,9 +1125,10 @@ export class Hoi4Panel {
     const { fromRevision, toRevision, fromTime, toTime } = rule.comparison
     delete query.snapshotRevision
     for await (const page of api.pages<SemanticChange>('/v2/changes', { ...query, fromRevision, toRevision }, signal)) {
+      if (saveSection) await this.fieldsFor(page.items, point, signal, saveSection)
       const entries = page.items.flatMap((item): Broadcast[] => {
         const view = presentation(item.fieldId)
-        if (!view && (rule.gameGroup || !labelField(item.fieldId, this.names, '').known)) return []
+        if (!view && ((!saveSection && rule.gameGroup) || !labelField(item.fieldId, this.names, '').known)) return []
         const convert = (value: SemanticChange['old']) => value ? { ...value, valueText: value.text, valueJson: value.json, valueType: value.type } : undefined
         const row: Broadcast = { recordId: item.changeId, seq: 0, category: 'diff', kind: 'field_change', title: '', gameTime: toTime ?? null,
           observedAt: item.new?.observedAt ?? item.old?.observedAt ?? '', source: 'snapshot_diff',
@@ -959,17 +1142,16 @@ export class Hoi4Panel {
 
   private async readList(rule: SelectionRule, signal: AbortSignal, limit?: number): Promise<List> {
     const point = this.point!
+    if (rule.category === 'log' && limit !== undefined) {
+      const entries = await this.recentEvents(rule, point, limit, signal)
+      return { entries: entries.reverse(), through: point.through, done: true }
+    }
     const entries: Item[] = []
     let next: string | undefined
-    let pages = 0
     for await (const page of this.semanticItems(rule, point, signal)) {
       entries.push(...page.entries)
       next = page.next
-      if (limit === undefined) continue
-      if (rule.category === 'log') {
-        if (entries.length > limit) entries.splice(0, entries.length - limit)
-        if (++pages >= 75) break
-      } else if (entries.length >= limit) break
+      if (limit !== undefined && entries.length >= limit) break
     }
     signal.throwIfAborted()
     const visible = rule.category === 'log' ? entries.reverse() : limit === undefined ? entries : entries.slice(0, limit)
@@ -992,9 +1174,9 @@ export class Hoi4Panel {
     this.blocks.set(group.groupId, { children, main: mainRows, extended: extendedRows })
   }
 
-  private async loadSemantic(mode = 'normal', group?: SemanticGroup): Promise<void> {
+  private async loadSemantic(mode = 'normal', group?: SemanticGroup, objectPage = this.objectPage): Promise<void> {
     const point = this.point
-    if (!point || !this.api || this.pending || this.tab === 'settings' || this.tab === 'overlay') return
+    if (!point || !this.api || this.pending || !isSourceTab(this.tab)) return
     const request = this.viewRequest.signal
     const signal = AbortSignal.any([request, AbortSignal.timeout(90_000)])
     this.api.limitTransfer(signal, VIEW_TRANSFER)
@@ -1019,8 +1201,7 @@ export class Hoi4Panel {
       const target = this.target()
       if (!target) {
         if (this.scope === 'role') await this.positionDirectory(point, signal)
-        if (mode === 'objects' || mode === 'more-objects' || (!this.objects.length && this.objectCursor === undefined))
-          await this.selectObjects(signal, mode === 'more-objects')
+        await this.selectObjects(signal, objectPage)
         return
       }
       if (this.tab === 'broadcast' && !changes) {
@@ -1042,35 +1223,38 @@ export class Hoi4Panel {
     }
   }
 
-  private async fieldsFor(rows: Item[], point: Point, signal: AbortSignal): Promise<void> {
+  private async fieldsFor(rows: (Item | SemanticChange)[], point: Point, signal: AbortSignal, section?: string): Promise<void> {
     const missing = new Map<string, string[]>()
     for (const item of rows) {
-      const field = isReading(item) ? item.fieldId : item.payload.fieldId
-      const subject = isReading(item) ? item.subjectId : item.payload.subjectId
-      if (!field || this.names.fields.has(field) || !subject) continue
+      const { fieldId: field, subjectId: subject } = 'fieldId' in item ? item : item.payload
+      if (!field || this.names.fields.has(field) || this.names.fields.has(fieldKind(field)) || !subject) continue
+      if (section && labelField(field, this.names, '').known) continue
       const kind = subject.split(':')[0] ?? 'global'
       if (!missing.has(kind)) missing.set(kind, [])
       missing.get(kind)!.push(field)
     }
-    await Promise.all([...missing].map(async ([kind]) => {
-      if (this.catalogues.has(kind)) return
+    await Promise.all([...missing].map(async ([kind, fields]) => {
+      const key = section ? JSON.stringify([kind, section]) : kind
+      if (this.catalogues.has(key)) return
+      const q = section && fields.every((id) => id.startsWith(section + '.')) ? section + '.' : section
       for await (const page of this.api!.pages<Field>('/v2/catalogue', {
-        streamId: point.streamId, subjectKind: kind, limit: 1000,
+        streamId: point.streamId, subjectKind: kind, q, limit: 1000,
       }, signal)) {
         if (point.catalogueRevision && page.catalogueRevision !== point.catalogueRevision) throw new Error('字段名录已变更，请先更新战役。')
         for (const field of page.items) this.names.fields.set(field.fieldId, field)
       }
-      this.catalogues.add(kind)
+      this.catalogues.add(key)
     }))
   }
 
   private async load(reset = false): Promise<void> {
     if (reset) this.resetView()
-    if (this.semantic() && this.tab !== 'settings' && this.tab !== 'overlay') { await this.loadSemantic(); return }
+    if (!isSourceTab(this.tab)) { this.render(); return }
+    if (this.semantic()) { await this.loadSemantic(); return }
     const api = this.api
     const point = this.point
     const ids = this.scopeIds(this.scope)
-    if (!api || !point || !ids || this.tab === 'settings' || this.pending || this.list.done) { this.render(); return }
+    if (!api || !point || !ids || this.pending || this.list.done) { this.render(); return }
     const request = this.viewRequest.signal
     const signal = AbortSignal.any([request, AbortSignal.timeout(45_000)])
     api.limitTransfer(signal, VIEW_TRANSFER)
@@ -1132,43 +1316,135 @@ export class Hoi4Panel {
   private viewRule(group?: string): QuerySelection | undefined {
     if (this.semantic()) return this.ruleForGroup()
     const ids = this.scopeIds(this.scope)
-    if (!ids || this.tab === 'settings' || this.tab === 'overlay') return
+    if (!ids || !isSourceTab(this.tab)) return
     const entry = group ? JSON.parse(group) as [string, string] : null
     return this.tab === 'data' ? { tab: 'data', ids: entry?.[0] ? [entry[0]] : ids, field: this.field || undefined, group: entry?.[1] }
       : { tab: 'broadcast', ids, category: this.category || undefined }
   }
 
-  private autoRules(): QuerySelection[] {
+  private usingAuto(chat = this.chat()): boolean {
+    const { data, log, diff } = this.prefs.auto
+    return chat.useAuto ?? (!!chat.binding && (data || log || diff))
+  }
+
+  private autoKey(): string {
+    return JSON.stringify([this.binding(), this.point, this.prefs.auto, this.prefs.windowInterval, this.prefs.windowStep, this.watches(),
+      this.prefs.auto.scope === 'role' ? this.positionKey() : undefined])
+  }
+
+  private baseAutoRules(comparisons: Comparison[], includeLogs: boolean): QuerySelection[] {
     const auto = this.prefs.auto
-    if (auto.scope === 'global') return []
     const ids = this.scopeIds(auto.scope)
     if (!ids) return []
     const semanticRevision = this.point?.semanticRevision
     if (semanticRevision) {
       const automatic = (tab: SourceTab, category?: string): QuerySelection[] => {
         const targets = ids.length ? ids : ['']
-        return targets.map((id) => ({ tab, ids: id ? [id] : [], category,
+        const base = targets.map((id) => ({ tab, ids: id ? [id] : [], category,
           field: tab === 'data' ? auto.field : undefined, mapped: true, semanticRevision,
-          panelList: category !== 'log' && !auto.field, tier: category === 'log' ? undefined : 'main' }))
+          directory: !id && category !== 'log' ? { partition: 'country', includeGlobal: true } : undefined,
+          panelList: category !== 'log' && (tab !== 'data' || !auto.field), tier: category === 'log' ? undefined : 'main' }))
+        return category === 'log' || !auto.panels?.length ? base
+          : base.flatMap((rule) => auto.panels!.map(({ id, name }) => ({ ...rule, gameGroup: id, groupName: name, panelList: false })))
       }
-      const comparison = this.comparison()
-      return [...(auto.data ? automatic('data') : []), ...(auto.log ? automatic('broadcast', 'log') : []),
-        ...(auto.diff && comparison && comparison.fromRevision !== comparison.toRevision
-          ? automatic('broadcast', 'diff').map((rule) => ({ ...rule, comparison })) : [])]
+      return [...(auto.data ? automatic('data') : []), ...(auto.log && includeLogs ? automatic('broadcast', 'log') : []),
+        ...(auto.diff ? comparisons.flatMap((comparison) => automatic('broadcast', 'diff').map((rule) => ({ ...rule, comparison }))) : [])]
     }
     return [
       ...(auto.data ? [{ tab: 'data' as const, ids, field: auto.field, mapped: !auto.raw }] : []),
-      ...(auto.log ? [{ tab: 'broadcast' as const, ids, category: 'log' }] : []),
+      ...(auto.log && includeLogs ? [{ tab: 'broadcast' as const, ids, category: 'log' }] : []),
       ...(auto.diff ? [{ tab: 'broadcast' as const, ids, category: 'diff', mapped: !auto.raw }] : []),
     ]
   }
 
+  private autoRules(): QuerySelection[] {
+    const chat = this.chat()
+    if (!this.usingAuto(chat)) return chat.pausedAuto ?? []
+    if (this.autoCache?.key === this.autoKey()) return this.autoCache.rules
+    return this.baseAutoRules([], !this.prefs.auto.logCount)
+  }
+
+  private async recentEvents(rule: QuerySelection, point: Point, limit: number, signal: AbortSignal): Promise<Broadcast[]> {
+    const found: Broadcast[] = []
+    let end = Math.min(point.through, rule.throughSeq ?? point.through)
+    let span = Math.max(PAGE, limit)
+    // The bridge pages forward. Read successive non-overlapping ranges backwards until we have enough.
+    while (end > 0 && found.length < limit) {
+      const after = Math.max(0, end - span)
+      const batch: Broadcast[] = []
+      for await (const page of this.api!.pages<Broadcast>('/v2/broadcast', { streamId: point.streamId,
+        ...scopedQuery(rule.ids), category: 'log', after, throughSeq: end, limit: PAGE }, signal)) batch.push(...page.items)
+      found.unshift(...batch.slice(-(limit - found.length)))
+      end = after
+      span *= 2
+    }
+    signal.throwIfAborted()
+    return found
+  }
+
+  private loadAuto(): Promise<QuerySelection[]> {
+    if (!this.usingAuto() || !this.api || !this.point) return Promise.resolve(this.autoRules())
+    const key = this.autoKey()
+    if (this.autoCache?.key === key) return Promise.resolve(this.autoCache.rules)
+    if (this.autoRequest?.key === key) return this.autoRequest.promise
+    const point = this.point
+    const auto = this.prefs.auto
+    const signal = AbortSignal.any([this.connection.signal, AbortSignal.timeout(90_000)])
+    this.api.limitTransfer(signal, VIEW_TRANSFER)
+    const promise = (async () => {
+      if (auto.scope === 'role' && point.semanticRevision) await this.positionDirectory(point, signal)
+      let comparisons: Comparison[] = []
+      if (auto.diff && point.semanticRevision) {
+        const count = auto.changeCount ?? 1
+        if (this.prefs.windowInterval === 'pull') {
+          const saved = this.prefs.lastPoint?.comparisons ?? (this.lastComparison ? [this.lastComparison] : [])
+          comparisons = saved.slice(-count)
+        } else if (point.gameTime) {
+          const { items } = await this.readWindows(point, point.gameTime, count, signal)
+          comparisons = items.slice(-count).flatMap((item) => this.windowComparison(item, point) ?? [])
+        }
+      }
+      if (key !== this.autoKey()) throw new DOMException('Aborted', 'AbortError')
+      const rules = this.baseAutoRules(comparisons, true)
+      const limit = auto.logCount
+      if (auto.log && limit) {
+        const recent = new Map<string, { rule: QuerySelection; row: Broadcast }>()
+        for (const rule of rules.filter((item) => item.category === 'log')) {
+          for (const row of await this.recentEvents(rule, point, limit, signal)) {
+            const earlier = recent.get(row.recordId)
+            const ids = earlier ? [...new Set([...earlier.rule.ids, ...rule.ids])] : rule.ids
+            recent.set(row.recordId, { rule: { ...rule, ids, recordId: row.recordId, sequence: row.seq }, row })
+          }
+        }
+        const latest = [...recent.values()].sort((a, b) => b.row.seq - a.row.seq).slice(0, limit)
+        rules.splice(0, rules.length, ...rules.filter((rule) => rule.category !== 'log'), ...latest.map(({ rule }) => rule))
+      }
+      signal.throwIfAborted()
+      if (key !== this.autoKey()) throw new DOMException('Aborted', 'AbortError')
+      this.autoCache = { key, rules }
+      return rules
+    })().finally(() => { if (this.autoRequest?.key === key) this.autoRequest = undefined })
+    this.autoRequest = { key, promise }
+    return promise
+  }
+
+  private refreshAuto(): void {
+    if (!this.usingAuto() || !this.api || !this.point) return
+    void this.loadAuto().then(() => this.render(), (error) => this.report(error))
+  }
+
   private matches(row: Item, rule: QuerySelection, proven = false): boolean {
+    if (rule.recordId && rule.recordId !== row.recordId) return false
+    if (!isReading(row) && rule.throughSeq !== undefined && row.seq > rule.throughSeq) return false
+    if (!proven && rule.directory) {
+      const id = isReading(row) ? row.subjectId : row.payload.subjectId
+      if (!id || (partitionOf(id) !== rule.directory.partition && !(id === 'global' && rule.directory.includeGlobal))) return false
+    }
     if (rule.semanticRevision) {
       if (rule.semanticRevision !== this.point?.semanticRevision) return false
       const current = this.ruleForGroup()
       if (isReading(row)) {
-        if (rule.tab !== 'data' || (rule.field && rule.field !== row.fieldId)) return false
+        if (rule.tab !== 'data' || (rule.field && !fieldMatches(rule.field, row.fieldId))) return false
         const inside = proven || !rule.ids.length || rule.ids.includes(row.subjectId) ||
           (rule.ids[0] === current?.ids[0] && this.list.entries.includes(row))
         return inside && (proven || !rule.gameGroup || rule.gameGroup === current?.gameGroup || !!row.groupIds?.includes(rule.gameGroup)) &&
@@ -1184,7 +1460,7 @@ export class Hoi4Panel {
         (rule.ids[0] === current?.ids[0] && this.list.entries.includes(row))
     }
     if (isReading(row)) {
-      if (rule.tab !== 'data' || (rule.field && row.fieldId !== rule.field)) return false
+      if (rule.tab !== 'data' || (rule.field && !fieldMatches(rule.field, row.fieldId))) return false
       if (!proven && rule.ids.length && !rule.ids.includes(row.subjectId)) return false
       const field = labelField(row.fieldId, this.names, row.keyRaw)
       return (!rule.group || rule.group === field.group) && (!rule.mapped || field.known)
@@ -1212,7 +1488,7 @@ export class Hoi4Panel {
   private pick(row: Item, yes: boolean, sourceRule?: SelectionRule): void {
     if (sourceRule) {
       const field = isReading(row) ? row.fieldId : row.payload.fieldId
-      this.selectRule({ ...sourceRule, field, recordId: row.recordId }, yes)
+      this.selectRule({ ...sourceRule, field, recordId: row.recordId, sequence: isReading(row) ? undefined : row.seq }, yes)
       return
     }
     const chat = this.chat()
@@ -1269,10 +1545,10 @@ export class Hoi4Panel {
   private async *inventory(rule: SelectionRule, point: Point, signal: AbortSignal): AsyncGenerator<Item> {
     if (rule.directory && !rule.ids.length) {
       const seen = new Set<string>()
+      if (rule.directory.includeGlobal) yield* this.inventory({ ...rule, directory: undefined, ids: ['global'] }, point, signal)
       for await (const page of this.directoryPages(rule.directory, point, signal)) for (const found of page.objects) {
         if (seen.has(found.subjectId)) continue
         seen.add(found.subjectId)
-        if (seen.size > MAX_VISIBLE) throw new Error('所选对象过多，请按对象或地区分批预览。')
         yield* this.inventory({ ...rule, directory: undefined, ids: [found.subjectId] }, point, signal)
       }
       return
@@ -1290,12 +1566,12 @@ export class Hoi4Panel {
       }
       for (const id of ids) for await (const page of this.panelPages(id, point, signal, rule.panelSearch))
         for (const group of page) yield* this.inventory({ ...rule, ids: [id], panelList: false, gameGroup: group.groupId,
-          groupName: panelTitle(group) }, point, signal)
+          groupName: panelTitle(group), saveSection: group.readings?.saveSection }, point, signal)
       return
     }
     if (rule.recordId && rule.category === 'log') {
       const item = await this.api!.record(rule.recordId, point.streamId, signal)
-      if (item.seq > point.through) throw new Error('所选事件晚于当前更新点，请先同步。')
+      if (item.seq > Math.min(point.through, rule.throughSeq ?? point.through)) throw new Error('所选事件晚于当前更新点，请先同步。')
       yield item
       return
     }
@@ -1317,6 +1593,10 @@ export class Hoi4Panel {
       for await (const row of this.inventory(rule, point, signal)) add(row)
       return
     }
+    if (rule.recordId && rule.category === 'log') {
+      for await (const row of this.inventory(rule, point, signal)) add(row)
+      return
+    }
     const api = this.api!
     if (rule.tab === 'data' && point.revision == null) return
     const query: Query = { streamId: point.streamId, subjectId: rule.ids, limit: 1000 }
@@ -1329,7 +1609,7 @@ export class Hoi4Panel {
       }
       return
     }
-    query.throughSeq = point.through
+    query.throughSeq = Math.min(point.through, rule.throughSeq ?? point.through)
     query.category = rule.category
     for await (const page of api.pages<Broadcast>('/v2/broadcast', query, signal)) {
       if (rule.mapped) await this.fieldsFor(page.items, point, signal)
@@ -1356,7 +1636,10 @@ export class Hoi4Panel {
     this.notice = '正在取齐所选资料和完整详情…'
     this.render()
     try {
-      for (const rule of [...this.autoRules(), ...chat.groups]) await this.queryInventory(rule, point, signal, chosen)
+      const automatic = await this.loadAuto()
+      signal.throwIfAborted()
+      if (this.point !== point) throw new DOMException('Aborted', 'AbortError')
+      for (const rule of [...automatic, ...chat.groups]) await this.queryInventory(rule, point, signal, chosen)
       const blocked = new Map<string, Item>()
       for (const rule of chat.excludeGroups) await this.queryInventory(rule, point, signal, blocked)
       for (const id of blocked.keys()) chosen.delete(id)
@@ -1440,6 +1723,15 @@ export class Hoi4Panel {
       this.results = []
     }
     const signal = this.viewRequest.signal
+    if (this.editor === 'auto-panel') {
+      const page = await this.api.page<SemanticGroup>('/v2/semantics', { ...this.semanticQuery(), kind: 'group',
+        tier: 'main', q: this.query.trim() || undefined, cursor: this.searchCursor, limit: GROUP_PAGE }, signal)
+      if (signal.aborted) return
+      this.searchCursor = page.nextCursor ?? undefined
+      this.results.push(...page.items.filter((row) => !!panelTitle(row)))
+      this.render()
+      return
+    }
     const field = this.editor === 'field' || this.editor === 'auto-field'
     const page = await this.api.page<Subject | Field>(field ? '/v2/catalogue' : '/v2/subjects', {
       streamId: this.point.streamId, q: this.query.trim() || undefined, cursor: this.searchCursor, limit: 50,
@@ -1495,7 +1787,23 @@ export class Hoi4Panel {
   private async click(action: string, id: string): Promise<void> {
     switch (action) {
       case 'close': this.close(); return
-      case 'connect': await this.connect(false); return
+      case 'connect': await this.connect(false, true); return
+      case 'choose-game': await this.connect(false, false, id); return
+      case 'edit-game-directory': this.showGameDirectory = true; break
+      case 'submit-game-directory':
+        if (this.gameDirectory.trim()) await this.connect(false, false, this.gameDirectory.trim())
+        return
+      case 'submit-shared':
+        if (this.sharedDirectories.userDataDir.trim()) {
+          const directories = Object.fromEntries(sharedFields.map(key => [key, this.sharedDirectories[key]?.trim() || '']))
+          await this.connect(false, false, directories as SharedDirectories)
+        }
+        return
+      case 'connection-mode':
+        if (id !== 'local' && id !== 'shared' && id !== 'remote') return
+        await this.changeConnectionMode(id)
+        return
+      case 'cancel-connect': this.connecting?.abort(); this.notice = ''; break
       case 'probe': await this.connect(true); return
       case 'forget-token':
         this.connecting?.abort()
@@ -1521,26 +1829,34 @@ export class Hoi4Panel {
         break
       case 'sync': await this.poll(true); return
       case 'tab':
-        if (id !== 'data' && id !== 'broadcast' && id !== 'overlay' && id !== 'settings') return
+        if (id !== 'data' && id !== 'broadcast' && id !== 'overlay' && id !== 'connection' && id !== 'settings') return
         if (this.tab === id) return
         this.tab = id
         this.editor = null
         this.draftAuto = null
         this.resetView()
         if (id === 'data' || id === 'broadcast') await this.load()
+        if (id === 'connection' && !this.api && this.connectionMode !== 'remote' &&
+          !(this.connectionMode === 'shared' ? this.sharedConnection : this.localConnection)) await this.connect(false)
         break
       case 'scope-pill':
         if (!scopes.some(([scope]) => scope === id)) return
         this.scope = id
         this.enterObject(null)
-        this.objects = []
-        this.objectCursor = undefined
+        this.resetObjects()
         this.objectSearch = ''
         this.objectFilter = ''
         await this.load()
         return
-      case 'object-search': this.objectFilter = this.objectSearch.trim(); await this.loadSemantic('objects'); return
-      case 'more-objects': await this.loadSemantic('more-objects'); return
+      case 'object-search':
+        this.objectFilter = this.objectSearch.trim()
+        this.resetView(true)
+        this.resetObjects()
+        await this.loadSemantic()
+        return
+      case 'object-page':
+        await this.loadSemantic('normal', undefined, Math.max(0, this.objectPage + Number(id)))
+        return
       case 'group-search':
         this.groupFilter = this.groupSearch.trim()
         this.resetView(true)
@@ -1566,6 +1882,7 @@ export class Hoi4Panel {
           ? this.watches().filter((watch) => watch.subjectId !== id) : [...this.watches(), row]
         this.savePrefs()
         this.invalidate()
+        this.refreshAuto()
         break
       }
       case 'semantic-group': {
@@ -1618,12 +1935,21 @@ export class Hoi4Panel {
       case 'watch': this.toggleEditor('watch'); return
       case 'field': this.toggleEditor('field'); return
       case 'auto-field': this.toggleEditor('auto-field'); return
+      case 'auto-panel':
+        this.toggleEditor('auto-panel')
+        if (this.editor) await this.search()
+        return
       case 'search': await this.search(); return
       case 'search-more': await this.search(true); return
       case 'search-use': {
-        const found = this.results.find((row) => ('fieldId' in row ? row.fieldId : row.subjectId) === id)
+        const found = this.results.find((row) => ('groupId' in row ? row.groupId : 'fieldId' in row ? row.fieldId : row.subjectId) === id)
         if (!found) return
-        if ('fieldId' in found) {
+        if ('groupId' in found) {
+          const auto = this.draftAuto ?? this.prefs.auto
+          this.draftAuto = { ...auto, panels: [...(auto.panels ?? []).filter((item) => item.id !== id),
+            { id, name: panelTitle(found) ?? '游戏面板' }] }
+          break
+        } else if ('fieldId' in found) {
           this.names.fields.set(found.fieldId, found)
           if (this.editor === 'auto-field') this.draftAuto = { ...(this.draftAuto ?? this.prefs.auto), field: id }
           else this.field = id
@@ -1638,10 +1964,11 @@ export class Hoi4Panel {
             this.prefs.watches[key] = [...this.watches().filter((item) => item.subjectId !== id), found]
             this.savePrefs()
             this.invalidate()
+            this.refreshAuto()
           }
         }
         this.editor = null
-        if (this.tab !== 'settings') await this.load(true)
+        if (isSourceTab(this.tab)) await this.load(true)
         break
       }
       case 'unwatch': {
@@ -1651,26 +1978,53 @@ export class Hoi4Panel {
         if (this.scope === id) this.scope = 'player'
         this.savePrefs()
         this.invalidate()
+        this.refreshAuto()
         await this.load(true)
         break
       }
       case 'clear-field': this.field = ''; await this.load(true); break
       case 'clear-auto-field': this.draftAuto = { ...(this.draftAuto ?? this.prefs.auto), field: undefined }; break
+      case 'remove-auto-panel': {
+        const auto = this.draftAuto ?? this.prefs.auto
+        this.draftAuto = { ...auto, panels: auto.panels?.filter((item) => item.id !== id) }
+        break
+      }
+      case 'edit-auto':
+        await this.click('tab', 'settings')
+        this.element.querySelector<HTMLElement>('#tm-hoi-global-rules')?.focus()
+        return
       case 'preview':
         await this.prepare(true)
         this.host.preview()
         return
       case 'cancel-preview': this.preparation?.abort(); this.notice = '已取消准备预览。'; break
-      case 'reset-rule':
+      case 'save-auto': {
+        const chat = this.chat()
+        const useAuto = this.usingAuto(chat)
         if (this.draftAuto) this.prefs.auto = this.draftAuto
         this.draftAuto = null
+        if (chat.binding && chat.useAuto === undefined) this.saveChat({ useAuto })
         this.savePrefs()
-        this.saveChat({ picks: [], exclude: [], groups: [], excludeGroups: [], decisions: [] })
-        this.notice = '已按全局规则重算当前聊天两页的勾选。'
+        this.invalidate()
+        this.updatePrompt()
+        this.refreshAuto()
+        this.notice = '已保存全局设置。'
         break
+      }
       default: return
     }
     this.render()
+  }
+
+  private async changeConnectionMode(mode: ConnectionMode): Promise<void> {
+    if (this.connectionMode === mode) return
+    this.connectionMode = mode
+    this.prefs.connectionMode = mode
+    this.notice = ''
+    this.savePrefs()
+    this.render()
+    if (mode === 'local' && !this.api && !this.localConnection) await this.connect(false)
+    if (mode === 'shared' && !this.sharedConnection) await this.connect(!!this.api)
   }
 
   private async change(field: HTMLInputElement): Promise<void> {
@@ -1679,18 +2033,26 @@ export class Hoi4Panel {
     switch (setting) {
       case 'scope':
         this.scope = field.value
-        if (this.semantic()) { this.enterObject(null); this.objects = []; this.objectCursor = undefined }
+        if (this.semantic()) { this.enterObject(null); this.resetObjects() }
         await this.load(true)
         break
       case 'partition':
         this.partition = field.value
         this.objectSearch = ''
         this.objectFilter = ''
-        this.objects = []
-        this.objectCursor = undefined
+        this.resetObjects()
         this.enterObject(null)
         await this.load()
         return
+      case 'object-page-size': {
+        const size = OBJECT_PAGE_SIZES.find((value) => value === Number(field.value))
+        if (!size) return
+        this.prefs.objectPageSize = size
+        this.savePrefs()
+        this.resetView(true)
+        await this.loadSemantic('normal', undefined, 0)
+        return
+      }
       case 'semantic-pick': {
         const rule = this.visibleRules.get(id)
         if (rule) this.selectRule(rule, field.checked)
@@ -1701,6 +2063,7 @@ export class Hoi4Panel {
         this.prefs.windowInterval = field.value as Prefs['windowInterval']
         this.savePrefs()
         this.invalidate()
+        this.refreshAuto()
         await this.load(true)
         break
       }
@@ -1708,6 +2071,7 @@ export class Hoi4Panel {
         this.prefs.windowStep = limitCount(field.valueAsNumber, 1)
         this.savePrefs()
         this.invalidate()
+        this.refreshAuto()
         await this.load(true)
         break
       case 'window':
@@ -1743,6 +2107,18 @@ export class Hoi4Panel {
       case 'remember-token': this.rememberToken = field.checked; break
       case 'mode': this.prefs.updateMode = field.value as UpdateMode; this.savePrefs(); this.schedule(); break
       case 'enable': this.saveChat({ enabled: field.checked }); break
+      case 'use-auto':
+        if (field.checked) {
+          this.saveChat({ useAuto: true, pausedAuto: [], picks: [], exclude: [], groups: [], excludeGroups: [], decisions: [] })
+          this.notice = '已按全局设置重算本聊天两页的勾选。'
+          this.refreshAuto()
+        } else {
+          const rules = this.autoRules()
+          this.saveChat({ useAuto: false, pausedAuto: rules.map((rule) => rule.category === 'log' && !rule.recordId
+            ? { ...rule, throughSeq: rule.throughSeq ?? this.point?.through } : rule) })
+          this.notice = '已暂停自动勾选，保留目前选择。'
+        }
+        break
       case 'max': this.prefs.maxChars = Math.max(0, Math.trunc(field.valueAsNumber || 0)); this.savePrefs(); this.invalidate(); this.updatePrompt(); break
       case 'page-size': {
         this.prefs.feedPageSize = limitCount(field.valueAsNumber, PAGE)
@@ -1751,6 +2127,12 @@ export class Hoi4Panel {
         break
       }
       case 'auto-scope': this.draftAuto = { ...(this.draftAuto ?? this.prefs.auto), scope: field.value }; break
+      case 'auto-log-count': case 'auto-change-count': {
+        const key = setting === 'auto-log-count' ? 'logCount' : 'changeCount'
+        this.draftAuto = { ...(this.draftAuto ?? this.prefs.auto),
+          [key]: key === 'logCount' && field.valueAsNumber === 0 ? 0 : limitCount(field.valueAsNumber, key === 'logCount' ? 0 : 1) }
+        break
+      }
       case 'auto-data': case 'auto-log': case 'auto-diff': case 'auto-raw': {
         const key = setting === 'auto-data' ? 'data' : setting === 'auto-log' ? 'log' : setting === 'auto-diff' ? 'diff' : 'raw'
         this.draftAuto = { ...(this.draftAuto ?? this.prefs.auto), [key]: field.checked }
@@ -1763,10 +2145,13 @@ export class Hoi4Panel {
 
   private renderStatus(): void {
     const element = this.element.querySelector<HTMLElement>('[data-hv-status]')!
+    const shared = this.status?.coverage.sharedSource
     const pieces = [
-      this.api ? this.online ? 'Windows v2 已连接' : 'Windows v2 离线' : '尚未连接 Windows v2',
+      shared ? !this.online ? '酒馆桥接离线' : shared.status === 'disconnected' ? '共享目录不可读，保留上次资料'
+        : shared.status === 'checking' ? '正在检查共享目录' : '共享目录已连接' :
+        this.api ? this.online ? 'Windows v2 已连接' : 'Windows v2 离线' : '尚未连接游戏',
       this.point ? labelPoint(this.point) : '',
-      this.prefs.timing === 'B' && this.prefs.updateMode === 'auto' && this.status && !this.status.coverage.pauseObservation?.automaticAvailable
+      !shared && this.prefs.timing === 'B' && this.prefs.updateMode === 'auto' && this.status && !this.status.coverage.pauseObservation?.automaticAvailable
         ? '自动暂停更新暂不可用，可立即更新或选 C。' : '',
       this.point && this.status?.streamId === this.point.streamId && this.prefs.updateMode === 'manual' &&
       (this.status.latestSeq > this.point.through || this.status.snapshotRevision !== this.point.revision) ? '有资料待更新。' : '',
@@ -1786,8 +2171,10 @@ export class Hoi4Panel {
     }
     const pane = this.element.querySelector<HTMLElement>('#tm-hoi-view')!
     const active = pane.contains(document.activeElement) ? document.activeElement as HTMLElement : null
-    const addressInput = active instanceof HTMLInputElement && ['address', 'token', 'query', 'object-search', 'group-search'].includes(active.dataset.hvSetting ?? '')
-    const next = this.tab === 'settings' ? this.settingsHtml() :
+    const setting = active?.dataset.hvSetting ?? ''
+    const addressInput = active instanceof HTMLInputElement && (setting.startsWith('shared-') ||
+      ['address', 'token', 'game-directory', 'query', 'object-search', 'group-search'].includes(setting))
+    const next = this.tab === 'connection' ? this.connectionHtml() : this.tab === 'settings' ? this.settingsHtml() :
       this.tab === 'overlay' ? '<div class="tm-hoi-overlay" data-hv-overlay></div>' : this.sourceHtml()
     if (next === this.renderedView) return
     const scroll = this.element.parentElement
@@ -1806,6 +2193,9 @@ export class Hoi4Panel {
       }
     }
     if (scroll && at !== undefined && !addressInput) scroll.scrollTop = at
+    if (addressInput && active.selectionStart !== null && document.activeElement instanceof HTMLInputElement) {
+      document.activeElement.setSelectionRange(active.selectionStart, active.selectionEnd)
+    }
   }
 
   private scopeOptions(): string {
@@ -1819,9 +2209,12 @@ export class Hoi4Panel {
   private editorHtml(): string {
     if (!this.editor) return ''
     const field = this.editor === 'field' || this.editor === 'auto-field'
+    const panel = this.editor === 'auto-panel'
     return `<section class="tm-hoi-selected">
-      <label>${field ? '查字段' : '查州、省、国家或人物'} <input type="search" data-hv-setting="query" value="${esc(this.query)}"></label>
-      ${button('search', '搜索')}${this.results.length ? `<ul class="tm-hoi-list">${this.results.filter((row) => !('fieldId' in row) || labelField(row.fieldId, { ...this.names, fields: new Map([[row.fieldId, row]]) }, '').known).map((row) => 'fieldId' in row ?
+      <label>${panel ? '搜索面板' : field ? '查字段' : '查州、省、国家或人物'} <input type="search" data-hv-setting="query" value="${esc(this.query)}"></label>
+      ${button('search', '搜索')}${this.results.length ? `<ul class="tm-hoi-list">${this.results.filter((row) => !('fieldId' in row) || labelField(row.fieldId, { ...this.names, fields: new Map([[row.fieldId, row]]) }, '').known).map((row) => 'groupId' in row ?
+        `<li>${button('search-use', panelTitle(row) ?? '游戏面板', row.groupId, (this.draftAuto ?? this.prefs.auto).panels?.some((item) => item.id === row.groupId))}</li>` :
+        'fieldId' in row ?
         `<li>${button('search-use', labelField(row.fieldId, this.names, row.originalKey).name, row.fieldId)}</li>` :
         `<li>${button('search-use', `${row.name} · ${subjectKinds[row.kind] ?? row.kind} ${row.gameId}`, row.subjectId)}</li>`).join('')}</ul>` : ''}
       ${this.searchCursor ? button('search-more', '加载更多结果') : ''}
@@ -1840,7 +2233,8 @@ export class Hoi4Panel {
     const reading = isReading(row)
     const title = reading ? readingTitle(row, this.names) : titleOf(row, this.names)
     const value = reading ? readingValue(row, this.names) : ''
-    const selectedRule = source ? { ...source, recordId: row.recordId, field: reading ? row.fieldId : row.payload.fieldId } : undefined
+    const selectedRule = source ? { ...source, recordId: row.recordId, field: reading ? row.fieldId : row.payload.fieldId,
+      sequence: reading ? undefined : row.seq } : undefined
     const previous = this.selected(row)
     const decisions = this.decisions()
     const selected = selectedRule && decisions.some((decision) => covers(decision.rule, selectedRule))
@@ -1871,9 +2265,13 @@ export class Hoi4Panel {
     </div>`
   }
 
-  private objectChoices(): ScopeObject[] { return this.directory() ? this.objects : this.localObjects() }
+  private objectChoices(): ScopeObject[] {
+    const objects = this.directory() ? this.objects : this.localObjects()
+    return this.matchesGlobal() ? [GLOBAL_OBJECT, ...objects] : objects
+  }
 
   private starHtml(row: Subject): string {
+    if (row.kind === 'global') return ''
     const starred = this.watches().some((item) => item.subjectId === row.subjectId)
     return `<button class="tm-hoi-star" type="button" data-hv-action="object-star" data-id="${esc(row.subjectId)}" aria-pressed="${starred}"
       aria-label="${starred ? '取消星标' : '加星标'} ${esc(subjectTitle(row))}">${starred ? '★' : '☆'}</button>`
@@ -1897,14 +2295,21 @@ export class Hoi4Panel {
   }
 
   private directoryHtml(): string {
-    const items = this.objectChoices()
+    const objects = this.objectChoices()
+    const hasGlobal = this.matchesGlobal()
+    const size = this.prefs.objectPageSize
+    const page = Math.min(this.objectPage, Math.max(0, Math.ceil((objects.length - Number(hasGlobal)) / size) - 1))
+    const start = page * size + Number(hasGlobal)
+    const items = objects.slice(start, start + size)
+    if (hasGlobal) items.unshift(GLOBAL_OBJECT)
+    const hasNext = objects.length > start + size
     const directory = this.directory()
     const groupTypes = [['country', '国家'], ...this.partitions.filter((p) => p.status === 'available').map((p) => [p.partitionId, p.displayName])]
     const browsable = this.tab !== 'broadcast' || this.category !== 'diff' || !!this.comparison()
     const panelList = this.tab === 'data' || this.category === 'diff'
-    const any = this.semanticRule(undefined, undefined, { directory, ids: directory ? [] : items.map((row) => row.subjectId), panelList })
-    const empty = this.scope === 'follow' ? 'Windows 暂未提供游戏内当前关注对象。'
-      : this.scope === 'role' ? '当前位置没有匹配此区划的游戏对象。可在「叠加层」切换图层。'
+    const any = this.semanticRule(undefined, undefined, { directory, ids: directory ? [] : objects.map((row) => row.subjectId), panelList })
+    const positionNote = this.scope === 'role' ? this.currentPositionResult()?.note : undefined
+    const empty = this.scope === 'role' ? positionNote || (this.host.position?.() ? '正在查找当前位置。' : '请先在现实地图选择一个位置。')
       : this.scope === 'watch' ? '这个区划还没有星标。可到「全部对象」点 ☆。'
       : this.scope === 'player' ? '这个区划暂无玩家国家关联的对象。' : '没有匹配的对象。'
     return `<div class="tm-hoi-form">
@@ -1913,11 +2318,12 @@ export class Hoi4Panel {
         ${scopes.map(([id, label]) => `<button type="button" data-hv-action="scope-pill" data-id="${id}"
           aria-pressed="${this.scope === id}">${label}</button>`).join('')}
       </div>
-      ${directory ? `<div class="tm-hoi-search"><input type="search" data-hv-setting="object-search" placeholder="搜索对象"
-        aria-label="搜索对象" value="${esc(this.objectSearch)}">${button('object-search', '搜索', '', this.pending)}</div>` : ''}
+      <div class="tm-hoi-search"><input type="search" data-hv-setting="object-search" placeholder="搜索对象"
+        aria-label="搜索对象" value="${esc(this.objectSearch)}">${button('object-search', '搜索', '', this.pending)}</div>
     </div>
     ${this.broadcastControls(true)}
-    ${items.length && browsable ? this.selectAll('directory', any, '全选当前对象列表') : ''}
+    ${items.length && positionNote ? '<p role="status">' + esc(positionNote) + '</p>' : ''}
+    ${items.length && browsable ? this.selectAll('directory', any, '全选当前筛选结果（含所有页）') : ''}
     <ul class="tm-hoi-list">${items.map((row) => {
       const id = row.subjectId
       const name = subjectTitle(row)
@@ -1931,7 +2337,12 @@ export class Hoi4Panel {
           role === 'owner' ? '所属' : role === 'controller' ? '控制' : '').filter(Boolean).join(' · ') || (subjectKinds[row.kind] ?? '游戏区域'))}
           ${button('object-open', this.tab === 'data' ? '打开数据面板' : '打开广播', id)}</div>` : ''}</li>`
     }).join('')}</ul>
-    ${this.objectCursor ? button('more-objects', '继续查看对象', '', this.pending) : ''}
+    ${page || hasNext ? `<nav class="tm-hoi-line" aria-label="对象列表分页">
+      <label>每页 <select data-hv-setting="object-page-size" aria-label="每页对象数">
+        ${OBJECT_PAGE_SIZES.map((value) => option(String(value), String(value), String(size))).join('')}</select></label>
+      ${button('object-page', '上一页', '-1', this.pending || !page)}
+      <span aria-live="polite">第 ${page + 1} 页</span>
+      ${button('object-page', '下一页', '1', this.pending || !hasNext)}</nav>` : ''}
     ${!items.length && !this.pending ? `<p class="tm-hoi-empty">${empty}</p>` : ''}`
   }
 
@@ -1948,7 +2359,8 @@ export class Hoi4Panel {
         ${[['pull', '上次成功拉取'], ['hour', '小时'], ['day', '天'], ['month', '月']].map(([id, label]) => option(id, label, this.prefs.windowInterval)).join('')}</select></label>
         ${this.prefs.windowInterval === 'pull' ? '' : `<label>间隔 <input type="number" min="1" max="500" data-hv-setting="window-step" value="${this.prefs.windowStep}"></label>`}</div>
         ${this.windows.length ? `<label>游戏时间窗口 <select data-hv-setting="window">${this.windows.map((item) =>
-          option(item.windowId, item.startGameTime + ' 至 ' + item.endGameTime + ' · ' + (windowLabels[item.coverage.status] ?? item.coverage.status), this.selectedWindow?.windowId ?? '')).join('')}</select></label>` : ''}
+          option(item.windowId, item.startGameTime + ' 至 ' + item.endGameTime + ' · ' + (windowLabels[item.coverage.status] ?? item.coverage.status) +
+            (item.history === 'recomputed' ? ' · 从原存档现算，较慢' : item.history === 'unavailable' ? ' · 原存档缺失，无法比较' : ''), this.selectedWindow?.windowId ?? '')).join('')}</select></label>` : ''}
         ${this.windowCursor ? button('older-windows', '查看更早窗口', '', this.pending) : ''}
         <small>${esc(compare ? (compare.fromRevision === compare.toRevision ? '这个窗口没有新采样。' :
           `实际比较 ${compare.fromTime ?? '存档 ' + compare.fromRevision} → ${compare.toTime ?? '存档 ' + compare.toRevision}`)
@@ -2015,6 +2427,7 @@ export class Hoi4Panel {
       this.chat().picks.length > 0 || this.autoRules().length > 0 || this.chat().groups.length > 0
     const activeRule = target ? this.semanticRule(target, active) : undefined
     return `<div class="tm-hoi-semantic">
+      ${this.autoControls()}
       ${!target ? this.directoryHtml() : `<nav class="tm-hoi-crumb" aria-label="游戏资料位置">
         ${button('object-back', this.partition === 'country' ? '国家列表' : '区域列表')}
         <span aria-hidden="true">›</span>
@@ -2031,14 +2444,15 @@ export class Hoi4Panel {
       ${this.notes ? `<p role="status">${esc(this.notes)}</p>` : ''}
     </div>
     <footer class="tm-hoi-share"><small>${this.prepared?.key === this.key() ? `已整理 ${this.prepared.count} 项` : selected ? '已有勾选' : '尚未勾选'}
-      ${this.chat().enabled ? ' · 当前聊天已启用' : ' · 当前聊天未启用'}</small>
+      </small>${this.sendControl()}
       ${this.notice ? `<p role="status">${esc(this.notice)}</p>` : ''}
       ${button('preview', '预览给 AI', '', !this.online || !!this.preparation || !this.host.context().chatMetadata)}
       ${this.preparation ? button('cancel-preview', '取消读取') : ''}</footer>`
   }
 
   private sourceHtml(): string {
-    if (!this.point) return '<p class="tm-hoi-empty">连接 v2 后查看资料。服务尚未读取到战役时可在设置里测试连接。</p>'
+    if (!this.point) return this.online ? '<p class="tm-hoi-empty">已连接，正在等待可读取的 HOI4 存档。</p>' :
+      `<p class="tm-hoi-empty">连接游戏后就能查看资料。${button('tab', '打开连接', 'connection')}</p>`
     if (this.semantic()) return this.semanticHtml()
     const list = this.list
     this.records.clear()
@@ -2055,10 +2469,10 @@ export class Hoi4Panel {
         groups.get(key)!.rows.push(row)
       }
     }
-    const chat = this.chat()
     const picked = list.entries.filter((row) => this.selected(row)).length
     const meta = list.total !== undefined ? `已读取 ${list.entries.length} / ${list.total} 条` : `已读取 ${list.entries.length} 条`
     return `<div class="tm-hoi-form tm-hoi-source-controls">
+      ${this.autoControls()}
       <div class="tm-hoi-line"><label>范围 <select data-hv-setting="scope">${this.scopeOptions()}</select></label>
       ${this.tab === 'broadcast' ? `<label>类型 <select data-hv-setting="category">
         ${option('log', '事件与决议', this.category)}${option('diff', '存档变化', this.category)}${option('', '全部', this.category)}</select></label>`
@@ -2085,44 +2499,120 @@ export class Hoi4Panel {
       `<ul class="tm-hoi-list">${shown.map((row) => this.itemHtml(row)).join('')}</ul>`}
     ${!list.done || shown.length < list.entries.length ? button('more', this.tab === 'broadcast' ? '加载更多广播' : '继续读取', '', this.pending) : ''}
     <div class="tm-hoi-share"><small>${this.prepared?.key === this.key() ? `共选 ${this.prepared.count} 项` : `当前已读记录勾选 ${picked} 项，预览会核对两页完整选择`}
-      ${chat.enabled ? ' · 该聊天已开启' : ' · 该聊天未开启使用'}</small>
+      </small>${this.sendControl()}
       ${this.notice ? `<p role="status">${esc(this.notice)}</p>` : ''}
       ${button('preview', '预览给 AI', '', !this.online || !!this.preparation || !this.host.context().chatMetadata)}
       ${this.preparation ? button('cancel-preview', '取消读取') : ''}</div>`
   }
 
+  private autoControls(): string {
+    const chat = this.chat()
+    const manual = chat.picks.length || chat.exclude.length || chat.groups.length || chat.excludeGroups.length || chat.decisions?.length
+    return `<div class="tm-hoi-line tm-hoi-auto">
+      <label><input type="checkbox" data-hv-setting="use-auto"${checked(this.usingAuto(chat))}
+        ${!this.host.context().chatMetadata || !this.binding() ? ' disabled' : ''}>使用全局设置</label>
+      ${button('edit-auto', '编辑规则')}
+      ${this.autoRequest?.key === this.autoKey() ? '<small role="status">正在计算自动勾选…</small>'
+        : this.usingAuto(chat) && manual ? '<small>已手动调整</small>' : ''}
+    </div>`
+  }
+
+  private sendControl(): string {
+    return `<label><input type="checkbox" data-hv-setting="enable"${checked(this.chat().enabled)}
+      ${!this.host.context().chatMetadata || !this.binding() ? ' disabled' : ''}>本聊天把勾选资料带给 AI</label>`
+  }
+
+  private connectionHtml(): string {
+    const local = this.connectionMode === 'local'
+    const sharing = this.connectionMode === 'shared'
+    const connecting = !!this.connecting
+    const state = sharing ? this.sharedConnection : this.localConnection
+    const selectable = local && state && ['choose_game', 'game_missing', 'invalid_game_directory'].includes(state.status)
+    const chooseDirectory = selectable && (this.showGameDirectory || state.status !== 'choose_game')
+    const modes = [['local', '本机游戏'], ['shared', '内网共享目录'], ['remote', '连接已有桥接']]
+    return `<div class="tm-hoi-form">
+      <div class="tm-hoi-scopes" role="group" aria-label="连接方式">
+        ${modes.map(([id, label]) => `<button type="button" data-hv-action="connection-mode" data-id="${id}"
+          aria-pressed="${this.connectionMode === id}"${connecting ? ' disabled' : ''}>${label}</button>`).join('')}
+      </div>
+      ${local ? `
+        ${(state?.candidates ?? []).map((directory) => `<div class="tm-hoi-game-choice">
+          <span>${esc(directory)}</span>${button('choose-game', '使用这个游戏', directory, connecting)}</div>`).join('')}
+        ${chooseDirectory ? `<label>游戏目录 <input type="text" data-hv-setting="game-directory" value="${esc(this.gameDirectory)}"
+          placeholder="D:/SteamLibrary/steamapps/common/Hearts of Iron IV"${connecting ? ' disabled' : ''}></label>
+          ${button('submit-game-directory', '使用此目录', '', connecting)}` :
+          selectable ? button('edit-game-directory', '填写其他游戏目录', '', connecting) : ''}
+        ${button('connect', selectable ? '重新查找游戏' : state?.status === 'ready' ? '连接本机游戏' : '查找本机游戏', '', connecting || state?.status === 'disabled')}
+      ` : sharing ? this.sharedConnectionHtml(connecting) : `
+      <label>内网地址 <input type="url" data-hv-setting="address" value="${esc(this.address)}" placeholder="https://内网地址"></label>
+      <label>访问令牌 <input type="password" autocomplete="off" data-hv-setting="token" placeholder="使用已保存的令牌时可留空"></label>
+      <label><input type="checkbox" data-hv-setting="remember-token"${checked(this.rememberToken)}>连接时记住令牌</label>
+      <div class="tm-hoi-actions">${button('probe', '测试连接', '', connecting)}
+      ${button('connect', '连接', '', connecting)}</div>`}
+      <div class="tm-hoi-actions">${this.api ? button('disconnect', '断开本次连接') : ''}
+      ${this.connecting ? button('cancel-connect', '取消等待') : ''}
+      ${!local && !sharing && this.savedCredential ? button('forget-token', '清除已保存的令牌') : ''}</div>
+      ${this.notice ? `<p role="status">${esc(this.notice)}</p>` :
+        (local || sharing) && state && (!sharing || state.status !== 'ready') ?
+          `<p role="status">${esc(tavernConnectionMessage(state))}</p>` : ''}
+    </div>`
+  }
+
+  private sharedConnectionHtml(connecting: boolean): string {
+    const coverage = this.status?.coverage.sharedSource
+    const definitions = coverage?.definitions
+    const fields = [
+      ['userDataDir', 'HOI4 用户目录', '例如 Z:/HOI4 或 /mnt/hoi4'],
+      ['gameDir', '游戏安装目录（可选）', '包含 hoi4.exe、common 和 map'],
+      ['workshopDir', '创意工坊目录（可选）', '包含各个模组编号的文件夹'],
+    ] as const
+    return `<small>在游戏电脑共享只读目录。下面填写酒馆服务器挂载后看到的路径。共享账号和密码由操作系统管理。</small>
+      ${fields.map(([id, label, hint]) => `<label>${label}<input type="text" spellcheck="false" data-hv-setting="shared-${id}"
+        value="${esc(this.sharedDirectories[id] ?? '')}" placeholder="${esc(hint)}"${connecting ? ' disabled' : ''}></label>`).join('')}
+      ${button('submit-shared', '使用这些目录', '', connecting || !this.sharedDirectories.userDataDir.trim())}
+      ${coverage ? `<ul aria-label="共享读取状态">
+        <li>${coverage.status === 'disconnected' ? '共享目录当前不可读。资料停在上次成功读取的位置。'
+          : coverage.status === 'checking' ? '正在检查共享目录。'
+          : this.status?.gameTime ? '已读取存档。' : '目录可读，正在等待首份可读取的存档。'}
+          ${this.status?.gameTime ? ` 最近存档 ${esc(this.status.gameTime)}` : ''}</li>
+        <li>${coverage.log === 'available' ? '日志可读。' : coverage.log === 'waiting_for_save' ?
+          '读到存档后开始关联日志。' : '当前读不到游戏日志。'}</li>
+        <li>${definitions?.complete && this.status?.coverage.semanticGroups?.status === 'available' ? '已按游戏定义整理面板。'
+          : definitions?.complete ? '游戏文件可读，面板索引尚未就绪或作者工具不可用。当前按存档分组。'
+          : '游戏安装、启动器或模组文件不全。当前按存档分组。'}</li>
+      </ul>${this.point ? button('tab', '查看数据', 'data') : ''}` : ''}
+      <small>共享监听可以随日志或存档更新。暂停时机需要游戏进程状态。</small>`
+  }
+
   private settingsHtml(): string {
     const rules = this.draftAuto ?? this.prefs.auto
-    const chat = this.chat()
     return `<div class="tm-hoi-form">
-      <h4>Windows 私网或本机连接</h4>
-      <label>地址 <input type="url" data-hv-setting="address" value="${esc(this.address)}" placeholder="http://127.0.0.1:48141"></label>
-      <label>v2 访问令牌 <input type="password" autocomplete="off" data-hv-setting="token" placeholder="使用已保存的令牌时可留空"></label>
-      <label><input type="checkbox" data-hv-setting="remember-token"${checked(this.rememberToken)}>连接时记住令牌</label>
-      <small>连接成功后保存在此酒馆客户端。下次打开游戏监听时自动连接对应地址。</small>
-      <div class="tm-hoi-actions">${button('probe', '测试 v2 连接')}${button('connect', '连接 v2')}${this.api ? button('disconnect', '断开本次连接') : ''}
-      ${this.savedCredential ? button('forget-token', '清除已保存的令牌') : ''}</div>
-      ${this.notice ? `<p role="status">${esc(this.notice)}</p>` : ''}
       <h4>监听更新</h4>
-      <label>时机 <select data-hv-setting="timing">${option('A', 'A · 实时', this.prefs.timing)}
-        ${option('B', 'B · 每次暂停', this.prefs.timing)}${option('C', 'C · 每次存档', this.prefs.timing)}</select></label>
+      <label>时机 <select data-hv-setting="timing">${option('A', 'A · 实时', this.effectiveTiming())}
+        ${this.status?.coverage.sharedSource ? '' : option('B', 'B · 每次暂停', this.prefs.timing)}
+        ${option('C', 'C · 每次存档', this.effectiveTiming())}</select></label>
       <label>方式 <select data-hv-setting="mode">${option('auto', '自动更新', this.prefs.updateMode)}
         ${option('manual', '手动更新', this.prefs.updateMode)}</select></label>
       ${this.semantic() ? '<small>广播每个区块的显示条数可在广播页单独设置。</small>' :
         `<label>广播每次显示 <input type="number" min="1" max="${MAX_VISIBLE}" step="1" data-hv-setting="page-size" value="${this.prefs.feedPageSize}"> 条</label>`}
-      <h4>给 AI 的全局默认规则</h4>
-      <label><input type="checkbox" data-hv-setting="enable"${checked(chat.enabled)}${!this.point || !this.host.context().chatMetadata ? ' disabled' : ''}>当前聊天使用勾选资料</label>
+      <h4 id="tm-hoi-global-rules" tabindex="-1">全局设置 · AI 自动勾选</h4>
       <label>自动勾选范围 <select data-hv-setting="auto-scope">${scopes.map(([id,label]) => option(id, label, rules.scope)).join('')}</select></label>
       <label><input type="checkbox" data-hv-setting="auto-data"${checked(rules.data)}>当前数据</label>
       <label><input type="checkbox" data-hv-setting="auto-log"${checked(rules.log)}>事件与决议</label>
-      <label><input type="checkbox" data-hv-setting="auto-diff"${checked(rules.diff)}>存档变化</label>
+      ${rules.log ? `<label>最近 <input type="number" min="0" max="${MAX_VISIBLE}" step="1" data-hv-setting="auto-log-count"
+        value="${rules.logCount ?? 0}"> 条事件与决议（0 为全部）</label>` : ''}
+      <label><input type="checkbox" data-hv-setting="auto-diff"${checked(rules.diff)}>面板变化</label>
+      ${rules.diff && this.semantic() ? `<label>最近 <input type="number" min="1" max="${MAX_VISIBLE}" step="1" data-hv-setting="auto-change-count"
+        value="${rules.changeCount ?? 1}"> 段变化（按广播里的比较方式）</label>` : ''}
+      ${this.semantic() ? `<div class="tm-hoi-actions">${button('auto-panel', '选择面板', '', !this.point)}
+        ${rules.panels?.length ? '' : '<small>未指定面板时使用范围内的全部面板。</small>'}</div>
+        ${(rules.panels ?? []).map(({ id, name }) => `<div class="tm-hoi-line"><span>${esc(name)}</span>${button('remove-auto-panel', '移除', id)}</div>`).join('')}` : ''}
       <div class="tm-hoi-actions">${button('auto-field', rules.field ? '选择其他字段' : '指定自动勾选的字段', '', !this.point)}
         ${rules.field ? button('clear-auto-field', '清除指定字段') + `<small>${esc(labelField(rules.field, this.names, '').name)}</small>` : ''}</div>
       ${this.editorHtml()}
       <label>自定完整资料字符上限 <input type="number" min="0" step="1" data-hv-setting="max" value="${this.prefs.maxChars}"></label>
       <small>0 使用客户端上限（200 万字符）。超出上限时会提示分批预览，整条资料都不会裁剪。</small>
-      ${button('reset-rule', '保存全局规则并重置本聊天勾选')}
-      <small>重算两页的选择，包括未显示条目。其他聊天的手动勾选保留。</small>
+      ${button('save-auto', '保存全局设置')}
     </div>`
   }
 }

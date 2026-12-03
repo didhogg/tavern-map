@@ -650,7 +650,7 @@ export class MapUI {
       context: () => this.liveContext(),
       realityChanged: () => this.hoi4Reality?.changed(),
       overlay: () => this.hoi4Reality.element,
-      positionObject: () => this.state.positionCleared ? undefined : this.hoi4Reality?.atPosition(this.state.center),
+      position: () => this.state.positionCleared ? undefined : this.state.center,
       open: () => {
         this.positionLookup += 1
         this.closeWiki(false)
@@ -667,7 +667,6 @@ export class MapUI {
       map: () => this.mapStyleReady ? this.map : null,
       identity: () => this.hoi4.sourceIdentity(),
       open: (region) => this.hoi4.openRegion(region),
-      positionChanged: () => this.hoi4.positionChanged(),
     })
     this.windowController = new LayerWindowController(
       this.panelEl,

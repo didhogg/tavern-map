@@ -1,4 +1,4 @@
-import type { Broadcast, Field, LocalText, Point, Reading, SemanticBinding, SemanticGroup, Subject, ValueChange } from './hoi4-v2'
+import { fieldKind, type Broadcast, type Field, type LocalText, type Point, type Reading, type SemanticBinding, type SemanticGroup, type Subject, type ValueChange } from './hoi4-v2'
 import { eventDefinitionNotes } from './hoi4-event-effects'
 
 const fields: Record<string, string> = {
@@ -40,6 +40,7 @@ function localizedText(value: LocalText): string | undefined {
 const normalized = (value: string): string => value.toLowerCase().replace(/[\s_.-]+/g, '')
 const controlCue = /拖拽.{0,12}(?:顺序|优先级)|点击(?:此处|切换|开启|关闭)|按住|在.{0,18}(?:上|内)开启[／/]关闭|(?:^|\s)(?:click|drag) to /iu
 export function panelTitle(group: SemanticGroup): string | undefined {
+  if (group.readings?.saveSection) return plainTitle(group.displayName)
   if (group.presentationRole && group.presentationRole !== 'panel') return undefined
   const text = plainTitle(group.displayName)
   if (!text || text.length > 54 || /\n|[。！？!?；;%]/.test(text) || controlCue.test(text)) return undefined
@@ -79,7 +80,7 @@ export function bindingTitle(binding: SemanticBinding): string | undefined {
   }
 }
 export function labelField(id: string, names: Names, _fallback: string): { name: string; group: string; known: boolean; unit?: string } {
-  const meta = names.fields.get(id)
+  const meta = names.fields.get(id) ?? names.fields.get(fieldKind(id))
   const candidate = plainTitle(meta?.displayName)
   const mapped = candidate && !slots().test(meta?.displayName ?? '') && normalized(candidate) !== normalized(meta!.originalKey) &&
     !['unknown_encoding', 'nested_container'].includes(meta!.status ?? '')
