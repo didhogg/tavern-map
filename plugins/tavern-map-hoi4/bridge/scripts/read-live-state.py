@@ -4,6 +4,7 @@ import ast
 import inspect
 from hashlib import sha256
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -39,6 +40,7 @@ def report(request, data, tmp):
     tag = request["tag"]
     telemetry = TelemetryStore()
     session = SimpleNamespace(telemetry=telemetry)
+    lookup = None
     if request["source"] == "telemetry":
         telemetry.feed(data.read().decode("utf-8", errors="replace"), anchor=request["observedAt"])
         if not telemetry.snapshot(tag):
@@ -101,7 +103,36 @@ def report(request, data, tmp):
     save_source = result["sources"].get("save", {})
     if request["source"] == "save" and not raw_save:
         return {"reason": "save_model_unavailable", "detail": save_source.get("error"), "sections": {}}
-    return {"sections": sections, "asOf": result.get("date"), "name": result.get("name")}
+    # 名称和提示一并从同一套游戏文件查。原始数据照旧保留供存档核对。
+    keys = set()
+
+    resources = set()
+
+    def collect_refs(value, field=None):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                collect_refs(key)
+                collect_refs(child, key)
+        elif isinstance(value, list):
+            for child in value:
+                collect_refs(child, field)
+        elif isinstance(value, str) and re.fullmatch(r"[A-Za-z_][\w.\-]*", value, re.ASCII):
+            keys.add(value)
+            if field in {"short_of", "short_of_resources", "production_short_of"}:
+                resources.add(value)
+
+    if lookup:
+        for section in sections.values():
+            for field, value in section["values"].items():
+                collect_refs(field)
+                collect_refs(value, field)
+    # 游戏的生产本地化将资源名字放在 PRODUCTION_MATERIALS_ 命名空间。
+    resource_keys = {f"PRODUCTION_MATERIALS_{key.upper()}": key for key in resources}
+    labels = lookup(sorted(keys | {f"{key}_desc" for key in keys} | resource_keys.keys())) if keys else {}
+    for qualified, key in resource_keys.items():
+        if qualified in labels:
+            labels.setdefault(key, labels[qualified])
+    return {"sections": sections, "labels": labels, "asOf": result.get("date"), "name": result.get("name")}
 
 
 def main():

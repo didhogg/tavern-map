@@ -38,8 +38,14 @@ class EnginePanels {
     }
     const source = telemetry ? 'telemetry' : 'save';
     const key = JSON.stringify([snapshot.snapshot_id, tag, tool.root, playset?.contentKey(), language]);
-    const cached = this.cached.get(source);
-    if (cached?.key === key) return cached.value;
+    const reports = this.cached.get(source) || new Map();
+    this.cached.set(source, reports);
+    if (reports.has(key)) {
+      const cached = reports.get(key);
+      reports.delete(key);
+      reports.set(key, cached);
+      return cached;
+    }
     const pending = this.pending.get(source);
     if (pending) {
       if (pending.key === key) return pending.promise;
@@ -67,7 +73,9 @@ class EnginePanels {
         const input = telemetry ? 'stored_log_batch' : original ? 'verified_original_save' : 'archived_save';
         const value = { status: stateIssue ? 'partial' : 'available', toolVersion: tool.version, input,
           definitions: canReadNames && !telemetry ? 'active_matching_playset' : null, ...report };
-        this.cached.set(source, { key, value });
+        // 每次比较都要重用两个端点。这里只回收内存中的副本，旧报告仍可按归档重读。
+        reports.set(key, value);
+        if (reports.size > 2) reports.delete(reports.keys().next().value);
         return value;
       })
       .catch((err) => ({ status: 'unavailable', reason: 'engine_model_failed', detail: err.message }))

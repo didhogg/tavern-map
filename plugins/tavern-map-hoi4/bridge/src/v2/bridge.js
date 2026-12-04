@@ -1308,7 +1308,27 @@ class BridgeV2 {
       logLines: telemetry ? this.engineLogLines(snapshot, telemetryBatch) : null,
       ownedStates: telemetry ? null : () => this.engineOwnedStates(streamId, revision, tag),
     }) : { status: 'unavailable', reason: 'no_global_save_model_from_author' };
-    const { sections = {}, status, reason, detail, asOf: date, toolVersion, input, definitions } = report;
+    const { sections = {}, labels = {}, status, reason, detail, asOf: date, toolVersion, input, definitions } = report;
+    const namesOf = (field, value) => {
+      const entries = new Map();
+      const visit = (item) => {
+        if (Array.isArray(item)) {
+          for (const child of item) visit(child);
+        } else if (item && typeof item === 'object') {
+          for (const [key, child] of Object.entries(item)) {
+            visit(key);
+            visit(child);
+          }
+        } else if (typeof item === 'string') {
+          for (const key of [item, item + '_desc']) {
+            if (Object.hasOwn(labels, key)) entries.set(key, labels[key]);
+          }
+        }
+      };
+      visit(field);
+      visit(value);
+      return entries.size ? Object.fromEntries(entries) : undefined;
+    };
     const id = (name) => prefix + name;
     const q = (params.q || '').toLowerCase();
     const groupNames = Object.keys(sections).filter((name) => (!world || name === 'world')
@@ -1339,7 +1359,8 @@ class BridgeV2 {
           tier: 'main', entryOrdinal: 0, bindingIds: [], source: source || null,
           gameTime: info?.as_of || date, observedAt: snapshot.observed_at,
           value: { type: value === null ? 'null' : typeof value, text: value == null ? null
-            : typeof value === 'object' ? JSON.stringify(value) : String(value), json: value, raw: null, status: 'present' },
+            : typeof value === 'object' ? JSON.stringify(value) : String(value), json: value, raw: null, status: 'present',
+          labels: namesOf(field, value) },
           content: snapshot.raw_save_content_id ? { contentId: snapshot.raw_save_content_id } : null });
       }
     }
@@ -1729,6 +1750,7 @@ class BridgeV2 {
           orderIndex: r.order_index,
           titleSource: meta.titleSource || null,
           panelTitle,
+          ...(title?.unresolved.some(token => token.reason === 'author_observation_pending') ? { titlePending: true } : {}),
           titleBindingId: meta.titleBindingId || null,
           contextType: meta.contextType || null,
           playerScope: Boolean(meta.playerScope),
