@@ -14,7 +14,7 @@ const { contexts } = require('./guiScopes');
 const { DEFAULTS } = require('../config');
 
 const PARSER_VERSION = 'sem-9';
-const BUILD_REVISION = 9;
+const BUILD_REVISION = 10;
 
 function shortHash(text, len = 20) {
   return crypto.createHash('sha1').update(String(text)).digest('hex').slice(0, len);
@@ -337,6 +337,16 @@ class SemanticIndex {
       return joined + (joined.endsWith('：') ? '' : ' ') + value;
     }, '');
     const tokens = textTokens(template, lookup, row.context.scope, row.list);
+    if (tokens.some(token => token.status === 'scripted_unresolved')) {
+      // 合成一行后仍把每一段动态文字交回它原本所在的作者窗口。
+      const sources = texts.flatMap(({ value, authorWindows }) => textTokens(value.trim(), lookup, row.context.scope, row.list)
+        .map(token => ({ ...token, authorWindows })));
+      if (tokens.length === sources.length && tokens.every((token, index) => token.raw === sources[index].raw)) {
+        for (const [index, token] of tokens.entries()) {
+          if (token.status === 'scripted_unresolved') token.authorWindows = sources[index].authorWindows;
+        }
+      }
+    }
     const fields = [...new Set(tokens.map((token) => token.fieldId).filter(Boolean))];
     const format = tokens.find((token) => token.fieldId)?.format ?? tokens[0]?.format ?? null;
     const unit = format?.includes('%') ? 'percent'

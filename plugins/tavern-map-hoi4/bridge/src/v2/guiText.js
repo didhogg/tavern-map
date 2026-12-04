@@ -113,7 +113,7 @@ function fillText(template, tokens, lookup, read, readScripted) {
       }
       reason = result.reason || 'not_numeric';
     } else if (reason === 'scripted_unresolved' && readScripted && /^\[[\w.:-]+\]$/.test(raw)) {
-      const result = readScripted(token.expression);
+      const result = readScripted(token.expression, token.authorWindows);
       if (typeof result.value === 'string' && !result.value.match(DISPLAY_TOKEN)) {
         filled += 1;
         scriptedFilled += 1;

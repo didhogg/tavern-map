@@ -1,6 +1,6 @@
 {
   "name": "tavern-map-hoi4-bridge-v2",
-  "version": "2.17.1",
+  "version": "2.17.2",
   "private": true,
   "description": "Read-only HOI4 v2 bridge for Tavern Map (Windows agent)",
   "type": "commonjs",

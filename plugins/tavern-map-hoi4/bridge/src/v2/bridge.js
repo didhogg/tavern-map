@@ -1862,8 +1862,15 @@ class BridgeV2 {
         const states = new Set((result.visibility || []).filter(item => item.name === name).map(item => item.state));
         return states.size === 1 ? states.values().next().value : states.size ? 'unresolved' : null;
       },
-      scripted: (groupId, expression) => {
+      scripted: (groupId, expression, authorWindows = []) => {
         if (!author) return {};
+        const queried = new Set();
+        for (const name of authorWindows) {
+          queried.add(name);
+          const result = queue.result(author, 'window', name, priority);
+          if (Object.hasOwn(result.values || {}, expression)) return { value: result.values[expression] };
+          if (result.status === 'pending') return { reason: 'author_observation_pending' };
+        }
         if (!windows.has(groupId)) {
           const linked = new Set();
           for (let row = group.get(groupId); row; row = row.parent_group_id ? group.get(row.parent_group_id) : null) {
@@ -1873,7 +1880,8 @@ class BridgeV2 {
           }
           windows.set(groupId, [...linked]);
         }
-        const observed = windows.get(groupId).map(name => queue.result(author, 'window', name, priority));
+        const observed = windows.get(groupId).filter(name => !queried.has(name))
+          .map(name => queue.result(author, 'window', name, priority));
         const matched = new Set(observed.filter(item => Object.hasOwn(item.values || {}, expression)).map(item => item.values[expression]));
         if (matched.size === 1) return { value: matched.values().next().value };
         if (matched.size > 1) return { reason: 'author_window_values_ambiguous' };
@@ -1905,7 +1913,7 @@ class BridgeV2 {
       const items = context.readings(token);
       if (items.length > 1) return { reason: 'ambiguous_reading' };
       return items.length ? { value: items[0].value_text } : { reason: 'reading_unavailable' };
-    }, expression => context.scripted(groupId, expression));
+    }, (expression, authorWindows) => context.scripted(groupId, expression, authorWindows));
   }
 
   groupAvailability(context, groupIds) {

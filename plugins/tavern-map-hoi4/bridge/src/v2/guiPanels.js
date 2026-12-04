@@ -39,6 +39,7 @@ class GuiPanels {
     this.templateWindows = new Set();
     this.layouts = [];
     this.layoutsByName = new Map();
+    this.layoutsByScript = new Map();
     this.windowAttachments = new Map();
     this.stats = { missingScriptWindows: 0, ambiguousScriptWindows: 0, missingListEntries: 0, missingParents: 0, attachmentCycles: 0 };
     for (const element of graph.elements) {
@@ -58,6 +59,7 @@ class GuiPanels {
         this.layouts.push(layout);
         add(this.scriptWindows, window.id, layout);
         add(this.layoutsByName, nameKey(script.name), layout);
+        if (script.id) add(this.layoutsByScript, script.id, layout);
       }
     }
     for (const layout of this.layouts) this.attachLayout(layout);
@@ -87,7 +89,8 @@ class GuiPanels {
   attachLayout(layout) {
     const { window, script, mounts } = layout;
     if (script.parentScriptedGui) {
-      const parents = this.layoutsByName.get(nameKey(script.parentScriptedGui)) || [];
+      const parents = this.targets(script, 'parent_scripted_gui', this.layoutsByScript)?.flat()
+        || this.layoutsByName.get(nameKey(script.parentScriptedGui)) || [];
       for (const parent of parents) {
         parent.scripts.push(layout);
         layout.attached = true;
@@ -110,7 +113,10 @@ class GuiPanels {
       const hosts = (this.byName.get(nameKey(definition.name)) || []).filter((entry) => this.contains(window, entry));
       const entries = new Map();
       for (const name of entryNames) {
-        const matches = this.listEntries(name).filter((entry) => !this.contains(entry, window));
+        const declared = (script.links || []).filter(edge => edge.kind === 'dynamic_list_template'
+          && edge.dynamicList === definition.name && edge.containerName === name);
+        const linked = declared.map(edge => this.elements.get(edge.id)).filter(entry => entry && isWindow(entry));
+        const matches = (linked.length ? linked : this.listEntries(name)).filter(entry => !this.contains(entry, window));
         if (!matches.length) this.stats.missingListEntries += 1;
         for (const entry of matches) entries.set(entry.id, entry);
       }
@@ -169,7 +175,15 @@ class GuiPanels {
     if (typeof raw !== 'string' || !raw.trim()) return null;
     const loc = this.lookup(raw);
     const value = loc?.raw_value ?? (link?.resolved === false ? '$' + raw + '$' : raw);
-    return { raw, value, loc, element };
+    return { raw, value, loc, element, authorWindows: this.sourceWindows(element) };
+  }
+
+  sourceWindows(element) {
+    const windows = [];
+    for (let node = element; node; node = this.elements.get(node.parentId)) {
+      if (node.name && /^(?:container)?windowType$/i.test(node.elementType)) windows.push(node.name);
+    }
+    return [...new Set(windows)];
   }
 
   text(element) {
