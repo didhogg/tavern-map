@@ -145,17 +145,38 @@ function extract(result) {
   if (result.graphProjection || !Array.isArray(graph?.elements) || !Array.isArray(graph.scriptedGuis) || !graph.sourceHashes) {
     throw failure(result.graphProjection ? 'agent_tools_node_limit' : 'agent_tools_graph_shape_changed', result.graphProjection?.fullCounts);
   }
+  const linked = new Map();
+  const nodes = new Map((graph.nodes || []).map((node) => [node.id, node]));
+  const localisationKeys = new Set();
+  const append = (id, entry) => {
+    if (!linked.has(id)) linked.set(id, []);
+    linked.get(id).push(entry);
+  };
+  for (const edge of graph.edges || []) {
+    if (edge.kind === 'uses_localisation') {
+      const { field, key } = edge.metadata;
+      if (typeof field !== 'string' || typeof key !== 'string') continue;
+      localisationKeys.add(key);
+      append(edge.from, { kind: edge.kind, field: field.toLowerCase(), key, resolved: edge.resolved });
+    } else if (edge.resolved && edge.kind === 'decision_category_entry') {
+      append(edge.to, { kind: edge.kind, id: edge.from, key: nodes.get(edge.from)?.name });
+    } else if (edge.resolved && ['window', 'parent_window', 'parent_scripted_gui', 'dynamic_list_template'].includes(edge.kind)) {
+      append(edge.from, { kind: edge.kind, id: edge.to, ...edge.metadata });
+    }
+  }
   return {
+    localisation: (graph.localisation || []).filter((item) => localisationKeys.has(item.key)),
     elements: graph.elements.map(({ id, name, elementType, parentId, childIds, definitionOrder, attributes, location }) => {
       const props = Object.fromEntries(Object.entries(attributes || {}).map(([key, val]) => [key.toLowerCase(), val]));
       const position = props.position && { y: props.position.y ?? props.position.Y };
-      return { id, name, elementType, parentId, childIds, definitionOrder, location,
+      return { id, name, elementType, parentId, childIds, definitionOrder, location, links: linked.get(id),
         attributes: { text: props.text, buttonText: props.buttontext, pdx_tooltip: props.pdx_tooltip,
+          contextAwareText: props.context_aware_text, pdx_tooltip_delayed: props.pdx_tooltip_delayed, title: props.title ?? props.titletext,
           position, orientation: props.orientation } };
     }),
-    scriptedGuis: graph.scriptedGuis.map(({ name, windowName, contextType, parentWindowName, parentWindowToken,
+    scriptedGuis: graph.scriptedGuis.map(({ id, name, windowName, contextType, parentWindowName, parentWindowToken,
       parentScriptedGui, dynamicListDefinitions, location, visibleExpression }) => ({
-      name, windowName, contextType, parentWindowName, parentWindowToken, parentScriptedGui, location, visibleExpression,
+      id, name, windowName, contextType, parentWindowName, parentWindowToken, parentScriptedGui, location, visibleExpression, links: linked.get(id),
       dynamicListDefinitions: (dynamicListDefinitions || []).map(listProperties),
     })),
     scriptedLocalisation: (graph.scriptedLocalisation || []).map(({ name, choices }) => ({

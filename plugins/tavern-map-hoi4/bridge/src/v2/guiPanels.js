@@ -46,7 +46,9 @@ class GuiPanels {
     }
     for (const script of graph.scriptedGuis) {
       if (!script.windowName) continue;
-      const windows = (this.byName.get(nameKey(script.windowName)) || []).filter(isWindow);
+      const candidates = (this.byName.get(nameKey(script.windowName)) || []).filter(isWindow);
+      const assigned = this.targets(script, 'window', this.elements)?.filter(isWindow);
+      const windows = candidates.length > 1 || !assigned?.length ? candidates : assigned;
       const roots = windows.filter((window) => !window.parentId);
       const matches = roots.length ? roots : windows;
       if (!matches.length) this.stats.missingScriptWindows += 1;
@@ -59,6 +61,11 @@ class GuiPanels {
       }
     }
     for (const layout of this.layouts) this.attachLayout(layout);
+  }
+
+  targets(record, kind, byId) {
+    const matches = (record.links || []).filter((edge) => edge.kind === kind && byId.has(edge.id));
+    return matches.length ? matches.map((edge) => byId.get(edge.id)) : null;
   }
 
   contains(root, element) {
@@ -86,7 +93,7 @@ class GuiPanels {
         layout.attached = true;
       }
     } else {
-      const named = this.byName.get(nameKey(script.parentWindowName)) || [];
+      const named = this.targets(script, 'parent_window', this.elements) || this.byName.get(nameKey(script.parentWindowName)) || [];
       const parents = named.filter((node) => node.id !== window.id && isWindow(node)
         && !this.contains(window, node) && this.scopeAt(node));
       const natural = this.elements.get(window.parentId);
@@ -156,22 +163,32 @@ class GuiPanels {
     return this.visit(layout.window, context, layout, ancestors, { root, scripted: layout.script });
   }
 
-  text(element) {
-    const raw = element.attributes.text ?? element.attributes.buttonText;
+  readText(element, field, fallback) {
+    const link = element.links?.find(edge => edge.kind === 'uses_localisation' && edge.field === field);
+    const raw = link?.key ?? fallback;
     if (typeof raw !== 'string' || !raw.trim()) return null;
     const loc = this.lookup(raw);
-    const value = loc?.raw_value ?? raw;
-    if (isButton(element) && !/\[[^\]\n]+\]/.test(expandText(value, this.lookup))) return null;
-    if (!cleanText(value).trim()) return null;
-    return { element, loc, value };
+    const value = loc?.raw_value ?? (link?.resolved === false ? '$' + raw + '$' : raw);
+    return { raw, value, loc, element };
+  }
+
+  text(element) {
+    const [field, literal] = Object.entries({ text: element.attributes.text,
+      context_aware_text: element.attributes.contextAwareText, buttontext: element.attributes.buttonText})
+      .find(([, value]) => typeof value === 'string' && value.trim()) || [];
+    const text = this.readText(element, field, literal);
+    if (!text || !cleanText(text.value).trim()) return null;
+    if (isButton(element) && !/\[[^\]\n]+\]/.test(expandText(text.value, this.lookup))) return null;
+    return text;
   }
 
   tip(element) {
-    const raw = element.attributes.pdx_tooltip;
-    const carriesTip = /icon/i.test(element.elementType) || typeof element.attributes.text === 'string';
-    if (isButton(element) || !carriesTip || typeof raw !== 'string' || !raw.trim()) return [];
-    const loc = this.lookup(raw);
-    return [{ raw, value: loc?.raw_value ?? raw, element, loc, y: yOf(element) }];
+    const carriesTip = /icon/i.test(element.elementType) || this.text(element);
+    if (!carriesTip) return [];
+    return ['pdx_tooltip', 'pdx_tooltip_delayed'].flatMap((property) => {
+      const tip = this.readText(element, property, element.attributes[property]);
+      return tip ? [{ ...tip, property, y: yOf(element) }] : [];
+    });
   }
 
   visit(element, context, layout, ancestors, options = {}) {
@@ -246,8 +263,7 @@ class GuiPanels {
 
     const keep = options.root || options.scripted || (rows.length && (rows.length > 1 || groups.length));
     if ((rows.length || groups.length) && keep) {
-      const title = options.root ? localRows[0] : rows[0];
-      return { rows: [], loose: [], groups: [{ element, context, groups, rows, title, script: options.scripted,
+      return { rows: [], loose: [], groups: [{ element, context, groups, rows, script: options.scripted,
         order: element.definitionOrder }] };
     }
     return { rows, groups, loose };

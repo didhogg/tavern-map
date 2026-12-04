@@ -41,6 +41,7 @@ function localizedText(value: LocalText): string | undefined {
 
 const normalized = (value: string): string => value.toLowerCase().replace(/[\s_.-]+/g, '')
 export function panelTitle(group: SemanticGroup): string | undefined {
+  if (group.panelTitle !== undefined) return group.panelTitle?.trim() || (group.parentGroupId ? undefined : '游戏未提供面板标题')
   return group.displayName?.trim() || undefined
 }
 
@@ -119,6 +120,7 @@ function changeValue(field: string, value: ValueChange | undefined, names: Names
 
 export function readableChange(row: Broadcast, names: Names): boolean {
   const { fieldId, comparison, old, new: next } = row.payload
+  if (row.source === 'game_panel_comparison') return !!old?.valueText && !!next?.valueText
   return !!fieldId && (!!comparison?.name || labelField(fieldId, names, '').known) &&
     [old, next].some((value) => visibleScalar(fieldId, value?.valueText, value?.valueType, names) !== undefined)
 }
@@ -126,6 +128,7 @@ export function readableChange(row: Broadcast, names: Names): boolean {
 export function titleOf(row: Broadcast, names: Names): string {
   if (row.category !== 'diff' || row.source === 'save_record') return plainTitle(row.title) ?? kinds[row.kind] ?? '游戏记录'
   const { subjectId, fieldId, old, new: next, comparison } = row.payload
+  if (row.source === 'game_panel_comparison') return `${old?.valueText ?? ''} → ${next?.valueText ?? ''}`
   if (!subjectId || !fieldId) return '读数变化'
   const field = labelField(fieldId, names, '')
   const unit = displayUnit(comparison?.unit)
@@ -150,7 +153,8 @@ export function recordParts(row: Broadcast, names: Names): DetailPart[] {
     { text: titleOf(row, names) },
     ...(comparison ? [{ label: comparison.group || '面板变化', text: '比较 ' +
       (comparison.fromTime ?? '存档 ' + comparison.fromRevision) + ' → ' + (comparison.toTime ?? '存档 ' + comparison.toRevision) }] : []),
-    { label: '来源', text: '两份存档之间的变化，具体原因尚未观测到。' },
+    { label: '来源', text: row.source === 'game_panel_comparison' ? '按两份存档分别算出的面板文字。' :
+      '两份存档之间的变化，具体原因尚未观测到。' },
   ]
   const data = (row.payload.definition ?? row.definition)?.payload
   const parts: DetailPart[] = [{ text: titleOf(row, names) + ' · ' + (kinds[row.kind] ?? '游戏记录') + ' · ' + (row.gameTime ?? '游戏时间未知') }]
@@ -168,7 +172,8 @@ export function recordParts(row: Broadcast, names: Names): DetailPart[] {
     const labels = option.name?.map(localizedText).filter((text): text is string => !!text) ?? []
     parts.push({ label: '候选选项 ' + (i + 1), text: labels.length ? labels.join('\n') : '选项名称未取得' })
     const fromBridge = option.effectSummary?.map(plainTitle).filter((text): text is string => !!text)
-    const notes = fromBridge?.length ? fromBridge : eventDefinitionNotes(option.raw ?? option.effect?.raw, 'option')
+    const notes = [...(option.eventRoutes ?? []),
+      ...(fromBridge?.length ? fromBridge : eventDefinitionNotes(option.raw ?? option.effect?.raw, 'option'))]
     if (notes.length) parts.push({ label: '候选项的定义效果', text: notes.join('\n') })
   }
   if (log || choice) {
@@ -180,11 +185,13 @@ export function recordParts(row: Broadcast, names: Names): DetailPart[] {
       log ? '实机日志未记录选项。' : '当前来源未记录选项。' })
   }
   if (row.payload.effectObservation?.status === 'not_observed') parts.push({ label: '实际后果', text: '当前来源未记录实际后果。' })
+  if (data?.eventRoutes?.length) parts.push({ label: '定义的后续事件', text: data.eventRoutes.join('\n') })
   const causes = data?.triggerSummary?.map(plainTitle).filter((text): text is string => !!text)
-  const conditions = causes?.length ? causes : eventDefinitionNotes(data?.trigger?.raw, 'condition')
+  const conditions = causes?.length ? causes : eventDefinitionNotes(data?.trigger?.raw ?? data?.available, 'condition')
   if (conditions.length) parts.push({ label: '定义的触发条件', text: conditions.join('\n') })
-  for (const [label, script] of [['触发时的定义效果', data?.immediate], ['结束后的定义效果', data?.after], ['定义效果', data?.effect]] as const) {
-    const notes = eventDefinitionNotes(script?.raw, 'effect')
+  for (const [label, script] of [['触发时的定义效果', data?.immediate?.raw], ['结束后的定义效果', data?.after?.raw],
+    ['定义效果', data?.effect?.raw], ['决议完成时的定义效果', data?.completeEffect], ['决议结束时的定义效果', data?.removeEffect]] as const) {
+    const notes = eventDefinitionNotes(script, 'effect')
     if (notes.length) parts.push({ label, text: notes.join('\n') })
   }
   return parts

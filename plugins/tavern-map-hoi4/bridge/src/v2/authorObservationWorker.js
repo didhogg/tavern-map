@@ -8,10 +8,11 @@ async function start() {
   await import('./gui-agent/register.mjs');
   const { pkg, workspace, workspaceId, language } = workerData;
   const load = (file) => import(pathToFileURL(path.join(pkg, 'dist/hoi4_agent_tools', file)).href);
-  const [configuration, resolver, core, studio, scenarios, localisation, inventories, clausewitz, decisions, parser] = await Promise.all([
+  const [configuration, resolver, core, studio, scenarios, localisation, inventories, clausewitz, decisions, parser, conditions] = await Promise.all([
     load('core/configuration.js'), load('core/workspace.js'), load('core/engine.js'), load('gui/studio.js'),
     load('gui/scenario.js'), load('gui/scenario-generator.js'), load('decision/source-inventory.js'),
     load('core/clausewitz-evaluation.js'), load('decision/evaluation.js'), load('core/source/index.js'),
+    load('gui/scenario-conditions.js'),
   ]);
   const settings = await configuration.loadConfiguration(workspace);
   const engine = new core.CoreEngine(await resolver.WorkspaceResolver.create(settings));
@@ -34,11 +35,18 @@ async function start() {
   }
   const windows = new Set(ui.graph.elements.filter(element => /^(?:container)?windowType$/i.test(element.elementType))
     .map(element => element.name).filter(Boolean));
-  for (const { windowName, parentWindowName } of ui.graph.scriptedGuis) {
+  const scriptsByWindow = new Map();
+  for (const script of ui.graph.scriptedGuis) {
+    const { windowName, parentWindowName } = script;
     if (windowName) windows.add(windowName);
     if (parentWindowName) windows.add(parentWindowName);
+    if (!windowName) continue;
+    if (!scriptsByWindow.has(windowName)) scriptsByWindow.set(windowName, []);
+    scriptsByWindow.get(windowName).push(script);
   }
   const evaluation = clausewitz.ClausewitzEvaluationDefinitions.build(source);
+  const sourceFiles = new Map(source.files.map(file => [file.displayPath, file]));
+  const documents = new Map();
   parentPort.postMessage({ inventory: { windows: [...windows], categories: [...categories.keys()],
     categoriesByGui: [...categoriesByGui], windowsComplete: ui.graph.complete === true, categoriesComplete: inventory.complete === true } });
 
@@ -64,7 +72,10 @@ async function start() {
     try {
       if (supplied) {
         current = { category: supplied.category };
-        try { current.window = scenarios.parsePreviewScenario(supplied.window); }
+        try {
+          current.window = scenarios.parsePreviewScenario(supplied.window);
+          current.conditions = conditions.guiConditionScenario(current.window);
+        }
         catch (error) { current.windowReason = error.code || 'author_scenario_invalid'; }
       }
       let result;
@@ -73,7 +84,18 @@ async function start() {
       else if (!ui.graph.complete || !windows.has(id)) result = { status: 'unresolved', reason: 'author_window_source_incomplete' };
       else {
         const resolved = localisation.resolveScenarioScriptedLocalisation(ui.graph, id, current.window, () => evaluation);
-        result = { status: 'available', values: resolved.values };
+        const visibility = (scriptsByWindow.get(id) || []).map(script => {
+          if (script.visibleExpression == null) return { name: script.name, state: 'undeclared' };
+          const file = sourceFiles.get(script.sourcePath);
+          if (file && !documents.has(script.sourcePath)) {
+            documents.set(script.sourcePath, parser.parseClausewitz(file.bytes, file.displayPath));
+          }
+          const document = documents.get(script.sourcePath);
+          const state = conditions.evaluateGuiCondition(script.visibleExpression, current.conditions,
+            { id: script.id, provenance: [], ...(document ? { document } : {}) }, evaluation).state;
+          return { name: script.name, state };
+        });
+        result = { status: 'available', values: resolved.values, visibility };
       }
       parentPort.postMessage({ requestId, result });
     } catch (error) {

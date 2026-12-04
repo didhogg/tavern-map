@@ -51734,10 +51734,13 @@ var o2 = class {
 			throw Error("Windows 报告的检查点尚无法读取。");
 		}
 	}
-	async record(e, t, n) {
-		let r = await this.json("/v2/records/" + encodeURIComponent(e), n, { streamId: t });
-		if (r.streamId !== t || r.record?.recordId !== e) throw Error("事件详情与选中的战役记录不一致。");
-		return r.record;
+	async record(e, t, n, r = !1) {
+		let i = await this.json("/v2/records/" + encodeURIComponent(e), n, {
+			streamId: t,
+			...r ? { authorEvidence: "true" } : {}
+		});
+		if (i.streamId !== t || i.record?.recordId !== e) throw Error("事件详情与选中的战役记录不一致。");
+		return i.record;
 	}
 	async bytes(e, t, n = Q0) {
 		let r = e.contentId.replace(/^sha256:/, "");
@@ -51858,7 +51861,9 @@ function h2(e, t) {
 		"after",
 		"trigger",
 		"available",
-		"allowed"
+		"allowed",
+		"complete_effect",
+		"remove_effect"
 	].includes(r.key) ? r.value : n;
 	if (t === "condition") return m2(i);
 	let a = [], o = !1, s = [];
@@ -51930,7 +51935,7 @@ function D2(e) {
 }
 var O2 = (e) => e.toLowerCase().replace(/[\s_.-]+/g, "");
 function k2(e) {
-	return e.displayName?.trim() || void 0;
+	return e.panelTitle === void 0 ? e.displayName?.trim() || void 0 : e.panelTitle?.trim() || (e.parentGroupId ? void 0 : "游戏未提供面板标题");
 }
 function A2(e) {
 	return e.displayName?.trim() || void 0;
@@ -51993,11 +51998,12 @@ function B2(e, t, n) {
 }
 function V2(e, t) {
 	let { fieldId: n, comparison: r, old: i, new: a } = e.payload;
-	return !!n && (!!r?.name || M2(n, t, "").known) && [i, a].some((e) => L2(n, e?.valueText, e?.valueType, t) !== void 0);
+	return e.source === "game_panel_comparison" ? !!i?.valueText && !!a?.valueText : !!n && (!!r?.name || M2(n, t, "").known) && [i, a].some((e) => L2(n, e?.valueText, e?.valueType, t) !== void 0);
 }
 function H2(e, t) {
 	if (e.category !== "diff" || e.source === "save_record") return E2(e.title) ?? _2[e.kind] ?? "游戏记录";
 	let { subjectId: n, fieldId: r, old: i, new: a, comparison: o } = e.payload;
+	if (e.source === "game_panel_comparison") return `${i?.valueText ?? ""} → ${a?.valueText ?? ""}`;
 	if (!n || !r) return "读数变化";
 	let s = M2(r, t, ""), c = I2(o?.unit), l = c ? " " + c : "", u = o?.delta != null && /^[+-]?\d+(?:\.\d+)?$/.test(o.delta) ? "（变化量 " + o.delta + l + "）" : "";
 	return N2(n, t) + " · " + (o?.name ?? s.name) + "  " + B2(r, i, t) + " → " + B2(r, a, t) + l + u;
@@ -52016,7 +52022,7 @@ function W2(e, t) {
 		}] : [],
 		{
 			label: "来源",
-			text: "两份存档之间的变化，具体原因尚未观测到。"
+			text: e.source === "game_panel_comparison" ? "按两份存档分别算出的面板文字。" : "两份存档之间的变化，具体原因尚未观测到。"
 		}
 	];
 	let a = (e.payload.definition ?? e.definition)?.payload, o = [{ text: H2(e, t) + " · " + (_2[e.kind] ?? "游戏记录") + " · " + (e.gameTime ?? "游戏时间未知") }];
@@ -52046,7 +52052,7 @@ function W2(e, t) {
 			label: "候选选项 " + (e + 1),
 			text: n.length ? n.join("\n") : "选项名称未取得"
 		});
-		let r = t.effectSummary?.map(E2).filter((e) => !!e), i = r?.length ? r : h2(t.raw ?? t.effect?.raw, "option");
+		let r = t.effectSummary?.map(E2).filter((e) => !!e), i = [...t.eventRoutes ?? [], ...r?.length ? r : h2(t.raw ?? t.effect?.raw, "option")];
 		i.length && o.push({
 			label: "候选项的定义效果",
 			text: i.join("\n")
@@ -52062,18 +52068,23 @@ function W2(e, t) {
 	e.payload.effectObservation?.status === "not_observed" && o.push({
 		label: "实际后果",
 		text: "当前来源未记录实际后果。"
+	}), a?.eventRoutes?.length && o.push({
+		label: "定义的后续事件",
+		text: a.eventRoutes.join("\n")
 	});
-	let c = a?.triggerSummary?.map(E2).filter((e) => !!e), l = c?.length ? c : h2(a?.trigger?.raw, "condition");
+	let c = a?.triggerSummary?.map(E2).filter((e) => !!e), l = c?.length ? c : h2(a?.trigger?.raw ?? a?.available, "condition");
 	l.length && o.push({
 		label: "定义的触发条件",
 		text: l.join("\n")
 	});
 	for (let [e, t] of [
-		["触发时的定义效果", a?.immediate],
-		["结束后的定义效果", a?.after],
-		["定义效果", a?.effect]
+		["触发时的定义效果", a?.immediate?.raw],
+		["结束后的定义效果", a?.after?.raw],
+		["定义效果", a?.effect?.raw],
+		["决议完成时的定义效果", a?.completeEffect],
+		["决议结束时的定义效果", a?.removeEffect]
 	]) {
-		let n = h2(t?.raw, "effect");
+		let n = h2(t, "effect");
 		n.length && o.push({
 			label: e,
 			text: n.join("\n")
@@ -52217,6 +52228,8 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 	windowCursor;
 	windowAnchors = /* @__PURE__ */ new Map();
 	selectedWindow;
+	pullWindows = [];
+	selectedPullRevision;
 	lastComparison;
 	notes = "";
 	field = "";
@@ -52284,6 +52297,7 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 				"month"
 			].includes(n?.windowInterval ?? "") ? n.windowInterval : "pull",
 			windowStep: m4(n?.windowStep ?? 1, 1),
+			windowCount: m4(n?.windowCount ?? 12, 12),
 			retention: n?.retention ?? {},
 			lastPoint: n?.lastPoint,
 			connectionMode: n?.connectionMode
@@ -52330,7 +52344,12 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 			}
 			t.dataset.hvSetting === "query" && (this.query = t.value), t.dataset.hvSetting === "object-search" && (this.objectSearch = t.value), t.dataset.hvSetting === "group-search" && (this.groupSearch = t.value);
 		}), this.element.addEventListener("keydown", (e) => {
-			if (e.key === "Escape") e.stopPropagation(), this.detail ? this.closeDetail() : this.close();
+			if (e.key === "Escape") {
+				e.stopPropagation(), this.detail ? this.closeDetail() : this.close();
+				return;
+			}
+			let t = e.target;
+			if (e.key === "Enter" && t instanceof HTMLInputElement && t.dataset.hvSetting === "window-count") e.preventDefault(), this.change(t).catch((e) => this.report(e));
 			else if (e.key === "Enter" && ["object-search", "group-search"].includes(e.target.dataset.hvSetting ?? "")) {
 				e.preventDefault();
 				let t = e.target.dataset.hvSetting;
@@ -52592,6 +52611,10 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 			}
 			this.host.realityChanged?.();
 			let l = i.coverage.semanticGroups?.authorJudgement;
+			if (this.opened && !this.pending && this.tab === "broadcast" && this.category === "diff" && l?.completedForStream !== o?.completedForStream && this.point?.streamId === i.streamId) {
+				let e = this.activeGroup(), t = e && this.blocks.get(e.groupId);
+				e && t && (t.main.pendingPanelRows || t.extended.pendingPanelRows) && (this.blocks.delete(e.groupId), await this.loadSemantic("normal", e));
+			}
 			if (this.opened && !this.pending && this.tab === "data" && this.target() && l && this.point?.revision === i.snapshotRevision && (l.finished !== o?.finished || l.status !== o.status)) {
 				let e = this.activeGroup();
 				if (e) {
@@ -52654,7 +52677,7 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 		}, this.host.realityChanged?.(), this.savePrefs(), this.notice = "", a === this.binding() ? !this.prepared?.previewed && !this.generating && (this.prepared = void 0) : (this.generating = null, this.invalidate()), !u && !d && this.resetView(), this.updatePrompt(), this.refreshAuto(), this.opened && a4(this.tab) && !u && !d ? this.load().catch((e) => this.report(e)) : this.render();
 	}
 	resetView(e = !1) {
-		this.viewRequest.abort(), this.viewRequest = new AbortController(), this.closeDetail(!1), this.list = w4(), this.groups = [], this.blocks.clear(), this.expanded.clear(), e || (this.windowCursor = void 0, this.windows = [], this.selectedWindow = void 0), this.notes = "", this.pageVisible = this.prefs.feedPageSize, this.pending = !1;
+		this.viewRequest.abort(), this.viewRequest = new AbortController(), this.closeDetail(!1), this.list = w4(), this.groups = [], this.blocks.clear(), this.expanded.clear(), e || (this.windowCursor = void 0, this.windows = [], this.selectedWindow = void 0, this.pullWindows = [], this.selectedPullRevision = void 0), this.notes = "", this.pageVisible = this.prefs.feedPageSize, this.pending = !1;
 	}
 	watches() {
 		return this.prefs.watches[this.status?.playsetId ?? ""] ?? [];
@@ -52800,39 +52823,43 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 	}
 	comparison() {
 		let e = this.point;
-		return this.prefs.windowInterval === "pull" ? this.lastComparison?.toRevision === e?.revision ? this.lastComparison : void 0 : this.windowComparison(this.selectedWindow, e);
+		return this.prefs.windowInterval === "pull" ? this.pullWindows.find((e) => e.toRevision === this.selectedPullRevision) ?? (this.lastComparison?.toRevision === e?.revision ? this.lastComparison : void 0) : this.windowComparison(this.selectedWindow, e);
 	}
 	eventCategory() {
 		return this.status?.coverage.semanticGroups?.authorJudgement ? "event" : "log";
 	}
 	async existingComparison(e, t) {
 		if (!this.api || this.lastComparison?.toRevision === e.revision || e.revision == null || e.revision < 2) return;
-		let n = e.through, r = o4;
-		for (; n > 0;) {
-			let i = Math.max(0, n - r);
-			for await (let r of this.api.pages("/v2/broadcast", {
+		let [n] = await this.readPullWindows(e, 1, t);
+		this.point === e && n?.toRevision === e.revision && (this.lastComparison = n);
+	}
+	async readPullWindows(e, t, n) {
+		if (!this.api || e.revision == null) return [];
+		let r = /* @__PURE__ */ new Map(), i = this.prefs?.lastPoint;
+		for (let t of i?.point?.streamId === e.streamId ? i?.comparisons ?? [] : []) t.toRevision <= e.revision && r.set(t.toRevision, t);
+		let a = e.through, o = o4;
+		for (; a > 0;) {
+			let i = Math.max(0, a - o);
+			for await (let t of this.api.pages("/v2/broadcast", {
 				streamId: e.streamId,
 				category: "diff",
 				kind: "save_pair",
-				throughSeq: n,
+				throughSeq: a,
 				after: i,
 				limit: o4
-			}, t)) {
-				let n = r.items.find((t) => t.payload.changes?.toRevision === e.revision);
-				if (!(!n?.payload.changes || n.payload.changes.fromRevision >= n.payload.changes.toRevision)) {
-					if (this.point !== e || t.aborted) return;
-					this.lastComparison = {
-						fromRevision: n.payload.changes.fromRevision,
-						toRevision: n.payload.changes.toRevision,
-						fromTime: n.payload.saveEvents?.fromGameTime,
-						toTime: n.payload.saveEvents?.toGameTime ?? n.gameTime,
-						origin: "existing_pair"
-					};
-					return;
-				}
+			}, n)) for (let n of t.items) {
+				let t = n.payload.changes;
+				!t || t.fromRevision >= t.toRevision || t.toRevision > e.revision || r.has(t.toRevision) || r.set(t.toRevision, {
+					...t,
+					fromTime: n.payload.saveEvents?.fromGameTime,
+					toTime: n.payload.saveEvents?.toGameTime ?? n.gameTime,
+					origin: "existing_pair"
+				});
 			}
-			n = i, r *= 2;
+			if ([...r.values()].filter((e) => e.origin === "existing_pair").length >= t) break;
+			a = i, o *= 2;
 		}
+		return n.throwIfAborted(), [...r.values()].sort((e, t) => t.toRevision - e.toRevision).slice(0, t);
 	}
 	windowComparison(e, t) {
 		let n = e?.changeRequest;
@@ -52877,19 +52904,30 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 		let t = this.target();
 		return t ? this.semanticRule(t, e) : void 0;
 	}
-	async *panelPages(e, t, n, r, i, a = this.tab === "data") {
+	async *panelPages(e, t, n, r, i, a = this.tab === "data" || this.category === "diff" && !!this.status?.coverage.semanticGroups?.panelTree) {
 		if (i?.startsWith("save:") || i?.startsWith("engine:")) return;
-		let o = this.status?.coverage.sharedSource, s = o && (!o.definitions?.complete || this.status?.coverage.semanticGroups?.status !== "available"), c = !i && (e === "global" || s) ? "save" : void 0;
+		let o = this.status?.coverage.sharedSource, s = o && (!o.definitions?.complete || this.status?.coverage.semanticGroups?.status !== "available"), c = !i && (e === "global" || s) ? "save" : void 0, l = !1;
 		for await (let a of this.api.pages("/v2/semantics", {
 			...this.semanticQuery(t),
 			kind: "group",
-			subjectId: e,
+			...c === "save" ? g4([e]) : { subjectId: e },
 			parentGroupId: i,
 			tier: i || r ? void 0 : "main",
 			source: c,
 			q: r,
 			limit: o4
-		}, n)) yield a.items.filter((e) => e.availability?.applicable !== !1);
+		}, n)) {
+			let e = a.items.filter((e) => e.availability?.applicable !== !1 && (i || !e.availability?.listing || e.availability.listing === "available" || r && e.availability.observed));
+			l ||= e.length > 0, yield e;
+		}
+		if (!i && !c && !l && h4(e) && this.status?.coverage.semanticGroups?.panelTree) for await (let i of this.api.pages("/v2/semantics", {
+			...this.semanticQuery(t),
+			kind: "group",
+			...g4([e]),
+			source: "save",
+			q: r,
+			limit: o4
+		}, n)) yield i.items;
 		if (!i && a && e.startsWith("country:") && t.revision != null) for await (let i of this.api.pages("/v2/semantics", {
 			streamId: t.streamId,
 			snapshotRevision: t.revision,
@@ -53065,11 +53103,15 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 	}
 	async selectWindows(e, t = !1) {
 		let n = this.point;
-		if (this.prefs.windowInterval === "pull") return;
+		if (this.prefs.windowInterval === "pull") {
+			let t = await this.readPullWindows(n, this.prefs.windowCount, e);
+			this.pullWindows = t.reverse(), this.selectedPullRevision = this.pullWindows.at(-1)?.toRevision;
+			return;
+		}
 		let r = t ? this.windows[0]?.startGameTime : n.gameTime;
 		if (!r) return;
-		let { items: i, anchor: a } = await this.readWindows(n, r, 12, e);
-		this.windows = i.filter((e) => !t || e.startGameTime < r), this.windowCursor = a && this.windows[0]?.startGameTime > a ? this.windows[0].startGameTime : void 0, this.selectedWindow = this.windows.at(-1);
+		let { items: i, anchor: a } = await this.readWindows(n, r, this.prefs.windowCount, e);
+		this.windows = i.filter((e) => !t || e.startGameTime < r).slice(-this.prefs.windowCount), this.windowCursor = a && this.windows[0]?.startGameTime > a ? this.windows[0].startGameTime : void 0, this.selectedWindow = this.windows.at(-1);
 	}
 	async *semanticItems(e, t, n) {
 		let r = this.api;
@@ -53091,8 +53133,9 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 		if (t.revision == null) return;
 		let a = e.saveSection;
 		if (a && e.tier === "extended") return;
-		if (e.gameGroup?.startsWith("engine:")) {
-			if (e.tab !== "data" || e.tier === "extended" || e.ids.length !== 1) return;
+		let o = e.gameGroup?.startsWith("engine:");
+		if (o && (e.tier === "extended" || e.ids.length !== 1)) return;
+		if (o && e.tab === "data") {
 			for await (let i of r.pages("/v2/readings", {
 				streamId: t.streamId,
 				snapshotRevision: t.revision,
@@ -53162,15 +53205,15 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 			}
 			return;
 		}
-		let o = {
+		let s = {
 			...this.semanticQuery(t),
 			...i,
 			groupId: a ? void 0 : e.gameGroup,
 			saveSection: a,
 			fieldId: e.field,
 			limit: o4
-		}, s = /* @__PURE__ */ new Map();
-		if (!a) for await (let i of r.pages("/v2/semantics", {
+		}, c = /* @__PURE__ */ new Map();
+		if (!a && !o) for await (let i of r.pages("/v2/semantics", {
 			...this.semanticQuery(t),
 			kind: "binding",
 			groupId: e.gameGroup,
@@ -53180,14 +53223,14 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 		}, n)) for (let t of i.items) {
 			let n = A2(t);
 			if (n) for (let r of t.fieldIds) {
-				let i = s.get(r)?.binding;
-				(!i || i.tier !== "main" && t.tier === "main" || i.tier === t.tier && t.groupId === e.gameGroup) && s.set(r, {
+				let i = c.get(r)?.binding;
+				(!i || i.tier !== "main" && t.tier === "main" || i.tier === t.tier && t.groupId === e.gameGroup) && c.set(r, {
 					binding: t,
 					name: n
 				});
 			}
 		}
-		let c = (t) => {
+		let l = (t) => {
 			if (a === t && e.groupName) {
 				let n = M2(t, this.names, "");
 				return {
@@ -53196,20 +53239,22 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 					unit: n.unit
 				};
 			}
-			let n = s.get(t);
+			let n = c.get(t);
 			if (!(!n || e.tier && e.tier !== n.binding.tier || e.direct && n.binding.groupId !== e.gameGroup)) return {
 				name: n.name,
 				group: e.groupName ?? "",
-				unit: n.binding.unit ?? void 0
+				unit: n.binding.unit ?? void 0,
+				bindingId: n.binding.bindingId,
+				parentBindingId: n.binding.parentBindingId
 			};
 		};
 		if (e.tab === "data") {
 			for await (let i of r.pages("/v2/readings", {
-				...o,
+				...s,
 				tier: a ? void 0 : e.tier
 			}, n)) a && await this.fieldsFor(i.items, t, n, a), yield {
 				entries: i.items.flatMap((t) => {
-					let n = c(t.fieldId);
+					let n = l(t.fieldId);
 					if (!n && (!a && e.gameGroup || !M2(t.fieldId, this.names, "").known)) return [];
 					let r = n ? {
 						...t,
@@ -53222,15 +53267,72 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 			return;
 		}
 		if (!e.comparison) return;
-		let { fromRevision: l, toRevision: u, fromTime: d, toTime: f } = e.comparison;
-		delete o.snapshotRevision;
+		let { fromRevision: u, toRevision: d, fromTime: f, toTime: p } = e.comparison;
+		if (e.gameGroup?.startsWith("group:") && e.ids.length === 1 && this.status?.coverage.semanticGroups?.panelTree) {
+			let i = e.ids[0];
+			for await (let a of r.pages("/v2/semantics", {
+				...this.semanticQuery(t),
+				snapshotRevision: d,
+				compareFromRevision: u,
+				kind: "binding",
+				groupId: e.gameGroup,
+				fieldId: e.field,
+				subjectId: i,
+				tier: e.tier,
+				limit: o4
+			}, n)) {
+				let t = [], n = 0, r = 0;
+				for (let o of a.items) {
+					let a = o.comparison;
+					!a || e.direct && o.groupId !== e.gameGroup || (a.status === "pending" && (n += 1), a.status === "unavailable" && (r += 1), a.status === "modified" && t.push({
+						recordId: JSON.stringify([
+							i,
+							o.bindingId,
+							u,
+							d
+						]),
+						seq: 0,
+						category: "diff",
+						kind: "field_change",
+						title: "",
+						source: "game_panel_comparison",
+						gameTime: p ?? null,
+						observedAt: "",
+						payload: {
+							subjectId: i,
+							old: { valueText: a.old },
+							new: { valueText: a.new },
+							comparison: {
+								fromRevision: u,
+								toRevision: d,
+								fromTime: f,
+								toTime: p,
+								group: e.groupName,
+								bindingId: o.bindingId,
+								parentBindingId: o.parentBindingId
+							}
+						}
+					}));
+				}
+				yield {
+					entries: t,
+					pendingPanelRows: n,
+					unavailablePanelRows: r,
+					next: a.nextCursor ?? void 0
+				};
+			}
+		}
+		delete s.snapshotRevision;
 		for await (let i of r.pages("/v2/changes", {
-			...o,
-			fromRevision: l,
-			toRevision: u
+			...s,
+			fromRevision: u,
+			toRevision: d
 		}, n)) a && await this.fieldsFor(i.items, t, n, a), yield {
 			entries: i.items.flatMap((t) => {
-				let n = c(t.fieldId);
+				let n = o ? {
+					name: t.displayName ?? t.fieldId,
+					group: e.groupName ?? ""
+				} : l(t.fieldId);
 				if (!n && (!a && e.gameGroup || !M2(t.fieldId, this.names, "").known)) return [];
 				let r = (e) => e ? {
 					...e,
@@ -53243,7 +53345,7 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 					category: "diff",
 					kind: "field_change",
 					title: "",
-					gameTime: f ?? null,
+					gameTime: p ?? null,
 					observedAt: t.new?.observedAt ?? t.old?.observedAt ?? "",
 					source: "snapshot_diff",
 					payload: {
@@ -53254,15 +53356,16 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 						comparison: {
 							...t.evidence,
 							delta: t.delta,
-							fromTime: d,
-							toTime: f,
+							fromTime: f,
+							toTime: p,
 							...n
 						}
 					}
 				};
 				return V2(i, this.names) ? [i] : [];
 			}),
-			next: i.nextCursor ?? void 0
+			next: i.nextCursor ?? void 0,
+			missingEndpoint: i.coverage?.status === "engine_panel_endpoint_unavailable"
 		};
 	}
 	async readList(e, t, n) {
@@ -53272,13 +53375,16 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 			through: r.through,
 			done: !0
 		};
-		let i = [], a;
-		for await (let o of this.semanticItems(e, r, t)) if (i.push(...o.entries), a = o.next, n !== void 0 && i.length >= n) break;
+		let i = [], a, o = 0, s = 0, c = !1;
+		for await (let l of this.semanticItems(e, r, t)) if (i.push(...l.entries), o += l.pendingPanelRows ?? 0, s += l.unavailablePanelRows ?? 0, c ||= l.missingEndpoint === !0, a = l.next, n !== void 0 && i.length >= n) break;
 		return t.throwIfAborted(), {
 			entries: e.category === "log" ? i.reverse() : n === void 0 ? i : i.slice(0, n),
 			next: a,
 			through: r.through,
-			done: !a && (n === void 0 || i.length <= n)
+			done: !a && (n === void 0 || i.length <= n),
+			...o ? { pendingPanelRows: o } : {},
+			...s ? { unavailablePanelRows: s } : {},
+			...c ? { missingEndpoint: c } : {}
 		};
 	}
 	async loadBlock(e, t) {
@@ -53287,9 +53393,52 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 		if (!n) return;
 		let r = this.semanticRule(n, e, { direct: !0 }), i = this.semanticRule(n, e, {
 			tier: "extended",
-			direct: this.tab === "data"
+			direct: !0
 		});
 		if (!r || !i) return;
+		if (this.tab === "data" && e.groupId.startsWith("group:") && this.status?.coverage.semanticGroups?.panelTree) {
+			let a = this.point, [o, s, c] = await Promise.all([
+				(async () => {
+					let r = [e];
+					for await (let i of this.api.pages("/v2/semantics", {
+						...this.semanticQuery(a),
+						kind: "group",
+						subjectId: n.subjectId,
+						ancestorGroupId: e.groupId,
+						limit: o4
+					}, t)) r.push(...i.items.filter((e) => e.availability?.applicable !== !1));
+					return r;
+				})(),
+				this.readList({
+					...r,
+					direct: !1
+				}, t),
+				this.readList({
+					...i,
+					direct: !1
+				}, t)
+			]);
+			t.throwIfAborted();
+			let l = new Map(o.map((e) => [e.groupId, k2(e)])), u = new Map(o.map((e) => [e.groupId, {
+				children: [],
+				main: w4(),
+				extended: w4()
+			}]));
+			for (let e of o) e.parentGroupId && u.get(e.parentGroupId)?.children.push(e);
+			for (let [e, t] of [["main", s], ["extended", c]]) for (let n of t.entries) {
+				if (!x4(n)) continue;
+				let t = n.groupIds?.[0] ?? "", r = u.get(t);
+				r && r[e].entries.push(n.presentation ? {
+					...n,
+					presentation: {
+						...n.presentation,
+						group: l.get(t) ?? ""
+					}
+				} : n);
+			}
+			for (let [e, t] of u) this.blocks.set(e, t);
+			return;
+		}
 		let a = this.tab === "broadcast" ? this.retained(e.groupId) : void 0, [o, s, c] = await Promise.all([
 			this.readList(r, t, a),
 			this.readList(i, t, a),
@@ -53344,7 +53493,7 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 				a.throwIfAborted(), this.partitions = e.items;
 			}
 			let o = this.tab === "broadcast" && this.category === "diff";
-			e === "older-windows" ? await this.selectWindows(a, !0) : o && this.prefs.windowInterval === "pull" ? await this.existingComparison(r, a) : o && !this.windows.length && await this.selectWindows(a);
+			e === "older-windows" ? await this.selectWindows(a, !0) : o && (this.prefs.windowInterval === "pull" ? !this.pullWindows.length : !this.windows.length) && await this.selectWindows(a);
 			let s = this.target();
 			if (!s) {
 				this.scope === "role" && await this.positionDirectory(r, a), await this.selectObjects(a, n);
@@ -53749,7 +53898,7 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 				for await (let r of this.directoryPages(e, t, n)) if (i.push(...r.objects.map((e) => e.subjectId)), i.length > u4) throw Error("所选国家过多，请缩小范围再预览。");
 				r = i;
 			}
-			for (let i of r) for await (let r of this.panelPages(i, t, n, e.panelSearch, void 0, e.tab === "data")) for (let a of r) yield* this.inventory({
+			for (let i of r) for await (let r of this.panelPages(i, t, n, e.panelSearch, void 0, e.tab === "data" || e.category === "diff" && !!this.status?.coverage.semanticGroups?.panelTree)) for (let a of r) yield* this.inventory({
 				...e,
 				ids: [i],
 				panelList: !1,
@@ -53956,7 +54105,14 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 			}, r)) for (let t of e.items) this.names.fields.set(t.fieldId, t);
 			else {
 				let n = await this.api.record(t.recordId, this.point.streamId, r);
-				!r.aborted && this.detail?.id === e && (this.detail.loaded = n);
+				if (r.aborted || this.detail?.id !== e) return;
+				this.detail.loaded = n;
+				let i = n.payload.definition ?? n.definition;
+				if (i?.kind === "event" || i?.kind === "decision") {
+					this.detail.note = void 0, this.render();
+					let n = await this.api.record(t.recordId, this.point.streamId, r, !0);
+					!r.aborted && this.detail?.id === e && (this.detail.loaded = n);
+				}
 			}
 			!r.aborted && this.detail?.id === e && (this.detail.note = void 0);
 		} catch (t) {
@@ -54062,16 +54218,19 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 			case "child-toggle": {
 				let e = [...this.blocks.values()].flatMap((e) => e.children).find((e) => e.groupId === t);
 				if (!e || this.pending) return;
-				if (this.expanded.has(t)) {
-					this.expanded.delete(t);
+				if (this.childOpen(e, this.activeGroup()?.groupId)) {
+					this.expanded.delete(t), this.expanded.add("collapsed:" + t);
 					break;
 				}
-				this.expanded.add(t), await this.loadSemantic("main", e);
+				if (this.expanded.delete("collapsed:" + t), this.expanded.add(t), this.blocks.has(t)) break;
+				await this.loadSemantic("main", e);
 				return;
 			}
-			case "retry-panel":
-				await this.loadSemantic();
+			case "retry-panel": {
+				let e = this.activeGroup();
+				e && this.blocks.delete(e.groupId), await this.loadSemantic();
 				return;
+			}
 			case "broadcast-kind":
 				if (t !== "log" && t !== "diff") return;
 				this.category = t, await this.load(!0);
@@ -54212,6 +54371,13 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 				break;
 			case "window-step":
 				this.prefs.windowStep = m4(e.valueAsNumber, 1), this.savePrefs(), this.invalidate(), this.refreshAuto(), await this.load(!0);
+				break;
+			case "window-count":
+				if (!e.validity.valid || !Number.isSafeInteger(e.valueAsNumber) || e.valueAsNumber < 1 || this.prefs.windowCount === e.valueAsNumber) return;
+				this.prefs.windowCount = e.valueAsNumber, this.savePrefs(), await this.load(!0);
+				break;
+			case "pull-window":
+				this.resetView(!0), this.selectedPullRevision = Number(e.value), this.invalidate(), await this.load();
 				break;
 			case "window":
 				this.resetView(!0), this.selectedWindow = this.windows.find((t) => t.windowId === e.value), this.invalidate(), await this.load();
@@ -54488,9 +54654,11 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 			["month", "月"]
 		].map(([e, t]) => v4(e, t, this.prefs.windowInterval)).join("")}</select></label>
         ${this.prefs.windowInterval === "pull" ? "" : `<label>间隔 <input type="number" min="1" max="500" data-hv-setting="window-step" value="${this.prefs.windowStep}"></label>`}</div>
+        <label>显示最近 <input type="number" min="1" max="${u4}" data-hv-setting="window-count" value="${this.prefs.windowCount}"> 个间隔</label>
+        ${this.pullWindows.length ? `<label>比较区间 <select data-hv-setting="pull-window">${this.pullWindows.map((e) => v4(String(e.toRevision), (e.fromTime ?? "存档 " + e.fromRevision) + " 至 " + (e.toTime ?? "存档 " + e.toRevision), String(this.selectedPullRevision ?? ""))).join("")}</select></label>` : ""}
         ${this.windows.length ? `<label>游戏时间窗口 <select data-hv-setting="window">${this.windows.map((e) => v4(e.windowId, e.startGameTime + " 至 " + e.endGameTime + " · " + (_4[e.coverage.status] ?? e.coverage.status) + (e.history === "recomputed" ? " · 从原存档现算，较慢" : e.history === "unavailable" ? " · 原存档缺失，无法比较" : ""), this.selectedWindow?.windowId ?? "")).join("")}</select></label>` : ""}
         ${this.windowCursor ? y4("older-windows", "查看更早窗口", "", this.pending) : ""}
-        <small>${Z(n ? n.fromRevision === n.toRevision ? "这个窗口没有新采样。" : `${n.origin === "existing_pair" ? "最近两份存档 " : "实际比较 "}${n.fromTime ?? "存档 " + n.fromRevision} → ${n.toTime ?? "存档 " + n.toRevision}` : "当前还没有两个可比的采样端点。")}</small>` : e ? "" : this.retentionInput()}</div>`;
+        <small>${Z(n ? `实际比较 ${n.fromTime ?? "存档 " + n.fromRevision} → ${n.toTime ?? "存档 " + n.toRevision}` : this.selectedWindow?.coverage.status === "no_new_sample" ? "这个窗口没有新采样。" : "当前还没有两个可比的采样端点。")}</small>` : e ? "" : this.retentionInput()}</div>`;
 	}
 	retentionInput(e = "") {
 		return `<label class="tm-hoi-retention">最多显示 <input type="number" min="1" max="${u4}"
@@ -54509,10 +54677,13 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
 			return `<li class="tm-hoi-row"><div class="tm-hoi-row-line">
           ${this.semanticCheck("panel:" + t.groupId, this.semanticRule(e, t), "勾选 " + n)}
           <button type="button" class="tm-hoi-row-title tm-hoi-navigate" data-hv-action="semantic-group" data-id="${Z(t.groupId)}">${Z(n)}</button>
-          ${t.availability?.authorCategory?.status === "pending" ? "<small>适用范围判断中</small>" : t.availability?.authorCategory?.status === "unresolved" ? "<small>适用范围未判断</small>" : ""}
+          ${t.availability?.listing === "unconfirmed" ? "<small>游戏适用范围待核实</small>" : ""}
           </div></li>`;
 		}).join("")}</ul>
       ${!this.groups.length && !this.pending ? "<p class=\"tm-hoi-empty\">当前范围没有找到适用的游戏面板。</p>" : ""}`;
+	}
+	childOpen(e, t) {
+		return !this.expanded.has("collapsed:" + e.groupId) && (this.expanded.has(e.groupId) || this.tab === "data" && e.parentGroupId === t && this.blocks.has(e.groupId));
 	}
 	panelBlock(e, t, n = !1) {
 		let r = e.groupId, i = this.blocks.get(r);
@@ -54520,27 +54691,29 @@ var b4 = (e) => e ? " checked" : "", x4 = (e) => "value" in e, S4 = (e) => {
       ${n ? y4("retry-panel", "重试读取面板") : ""}`;
 		let a = this.semanticRule(t, e, { direct: !0 }), o = this.semanticRule(t, e, {
 			tier: "extended",
-			direct: this.tab === "data"
-		}), s = /* @__PURE__ */ new Map(), c = new Set(i.main.entries.flatMap((e) => x4(e) ? e.bindingIds ?? [] : [])), l = i.extended.entries.filter((e) => {
-			let t = x4(e) && e.presentation?.parentBindingId;
-			return !t || !c.has(t) || (s.has(t) || s.set(t, []), s.get(t).push(e), !1);
-		}), u = "extended:" + r, d = this.expanded.has(u);
+			direct: !0
+		}), s = /* @__PURE__ */ new Map(), c = (e) => x4(e) ? e.bindingIds ?? [] : e.payload.comparison?.bindingId ? [e.payload.comparison.bindingId] : [], l = new Set(i.main.entries.flatMap(c)), u = i.extended.entries.filter((e) => {
+			let t = x4(e) ? e.presentation?.parentBindingId : e.payload.comparison?.parentBindingId;
+			return !t || !l.has(t) || (s.has(t) || s.set(t, []), s.get(t).push(e), !1);
+		}), d = "extended:" + r, f = this.expanded.has(d), p = (i.main.pendingPanelRows ?? 0) + (i.extended.pendingPanelRows ?? 0), m = (i.main.unavailablePanelRows ?? 0) + (i.extended.unavailablePanelRows ?? 0);
 		return `${this.tab === "broadcast" ? this.retentionInput(r) : ""}
+      ${i.main.missingEndpoint ? "<p class=\"tm-hoi-empty\">有一端没有取得这份面板报告，无法比较。</p>" : ""}
+      ${p ? `<p class="tm-hoi-row-note">${p} 行动态文字在后台核对。${n ? y4("retry-panel", "刷新面板") : ""}</p>` : ""}
+      ${m ? `<p class="tm-hoi-row-note">${m} 行动态文字缺少可比读数。</p>` : ""}
       ${n && i.main.entries.length ? "<h4 class=\"tm-hoi-section-title\">总览</h4>" : ""}
-      <ul class="tm-hoi-list">${i.main.entries.map((e) => this.itemHtml(e, a, x4(e) ? (e.bindingIds ?? []).flatMap((e) => s.get(e) ?? []) : [], o)).join("")}</ul>
-      ${i.children.length ? `<h4 class="tm-hoi-section-title">子面板</h4>
-        <ul class="tm-hoi-list">${i.children.map((e) => {
-			let n = k2(e) ?? "子面板", r = this.expanded.has(e.groupId);
+      <ul class="tm-hoi-list">${i.main.entries.map((e) => this.itemHtml(e, a, c(e).flatMap((e) => s.get(e) ?? []), o)).join("")}</ul>
+      ${i.children.length ? `<ul class="tm-hoi-list">${i.children.map((e) => {
+			let n = this.childOpen(e, this.activeGroup()?.groupId), r = this.blocks.get(e.groupId)?.main.entries[0], i = k2(e), a = !i && !n && r && x4(r) ? R2(r, this.names) : void 0, o = i ?? (n ? "收起" : "展开子组");
 			return `<li class="tm-hoi-fold-section"><div class="tm-hoi-row-line">
-            ${this.semanticCheck("child:" + e.groupId, this.semanticRule(t, e), "勾选 " + n)}
-            ${this.fold("child-toggle", e.groupId, n, r)}
-            </div>${r ? `<div class="tm-hoi-nested">${this.panelBlock(e, t)}</div>` : ""}</li>`;
+            ${this.semanticCheck("child:" + e.groupId, this.semanticRule(t, e), "勾选 " + o)}
+            ${this.fold("child-toggle", e.groupId, a || o, n)}
+            </div>${n ? `<div class="tm-hoi-nested">${this.panelBlock(e, t)}</div>` : ""}</li>`;
 		}).join("")}</ul>` : ""}
-      ${l.length ? `<section class="tm-hoi-fold-section"><div class="tm-hoi-row-line">
-        ${this.semanticCheck(u, o, "勾选扩展数据")}
-        ${this.fold("extension-toggle", r, "扩展数据", d)}
-        </div>${d ? `<div class="tm-hoi-nested"><ul class="tm-hoi-list">${l.map((e) => this.itemHtml(e, o)).join("")}</ul></div>` : ""}</section>` : ""}
-      ${!i.main.entries.length && !i.children.length && !i.extended.entries.length ? "<p class=\"tm-hoi-empty\">当前时间范围没有可读资料。</p>" : ""}`;
+      ${u.length ? `<section class="tm-hoi-fold-section"><div class="tm-hoi-row-line">
+        ${this.semanticCheck(d, o, "勾选扩展数据")}
+        ${this.fold("extension-toggle", r, "扩展数据", f)}
+        </div>${f ? `<div class="tm-hoi-nested"><ul class="tm-hoi-list">${u.map((e) => this.itemHtml(e, o)).join("")}</ul></div>` : ""}</section>` : ""}
+      ${!i.main.entries.length && !i.children.length && !i.extended.entries.length && !p && !m && !i.main.missingEndpoint ? "<p class=\"tm-hoi-empty\">当前时间范围没有可读资料。</p>" : ""}`;
 	}
 	semanticHtml() {
 		this.visibleRules.clear(), this.records.clear();

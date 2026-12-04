@@ -309,6 +309,8 @@ function createServer(config, bridge, options = {}) {
           parentRegionId: url.searchParams.get('parentRegionId'),
           groupId: url.searchParams.get('groupId'),
           parentGroupId: url.searchParams.get('parentGroupId'),
+          ancestorGroupId: url.searchParams.get('ancestorGroupId'),
+          compareFromRevision: url.searchParams.get('compareFromRevision'),
           fieldId: url.searchParams.get('fieldId'),
           tier: url.searchParams.get('tier'),
           includeNonApplicable: url.searchParams.get('includeNonApplicable'),

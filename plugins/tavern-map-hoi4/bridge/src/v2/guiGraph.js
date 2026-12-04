@@ -7,7 +7,7 @@ const { spawnSync } = require('node:child_process');
 const { gunzipSync } = require('node:zlib');
 const { DEFAULTS } = require('../config');
 
-const EXTRACT_VERSION = 2;
+const EXTRACT_VERSION = 6;
 const { agentPackage, WORKSPACE_ID, writeWorkspace } = require('./agentWorkspace');
 
 function loadGuiGraph(playset, config, log = () => {}) {

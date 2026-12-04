@@ -283,7 +283,8 @@ class SnapshotIngestor {
     stored = write.end();
 
     const sections = (save.sections || []).map((s) => ({ key: s.key, keyId: s.keyId, type: s.type, status: s.status, rawStart: s.rawStart, rawEnd: s.rawEnd }));
-    const archiveId = meta.archive ? this.content.putFromWorker(meta.archive, { contentType: 'text/plain; charset=utf-8', source: `save:${sha}` }).contentId : null;
+    const archiveSource = meta.archive?.id !== sha ? `save:${sha}:viewer` : `save:${sha}`;
+    const archiveId = meta.archive ? this.content.putFromWorker(meta.archive, { contentType: 'text/plain; charset=utf-8', source: archiveSource }).contentId : null;
     {
       this.db
         .prepare(

@@ -39,6 +39,7 @@ const DEFAULTS = {
   guiGraphTimeoutMs: 300_000,
   guiFontMaxBytes: 16 * 1024 * 1024,
   guiRowYTolerance: 6,
+  saveViewerTimeoutMs: 180_000,
   artifactMaxBytes: 4 * 1024 ** 3,
   artifactMaxSingleBytes: 1024 ** 3,
   // Value history (src/v2/history.js): 'tiers' keeps every save of the last
@@ -92,6 +93,7 @@ function readConfig(options = {}) {
   config.dataDir = path.resolve(baseDir, config.dataDir || path.join(ROOT, 'data-v2'));
   config.dbFile = path.join(config.dataDir, 'bridge-v2.sqlite');
   config.contentDir = path.join(config.dataDir, 'content');
+  if (config.saveViewerDir) config.saveViewerDir = path.resolve(baseDir, config.saveViewerDir);
   config.backupDir = path.join(config.dataDir, 'backups');
   config.tokenFile = config.tokenFile ? path.resolve(baseDir, config.tokenFile) : path.join(ROOT, 'config', 'token.txt');
   config.evidenceDir = path.resolve(baseDir, config.evidenceDir || path.join(ROOT, 'evidence'));

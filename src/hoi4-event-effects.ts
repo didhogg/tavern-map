@@ -84,7 +84,7 @@ export function eventDefinitionNotes(raw: string | null | undefined, type: 'opti
   const entries = parseEntries(raw)
   if (!entries) return [type === 'condition' ? '部分定义条件暂无法解释。' : '部分定义效果暂无法解释。']
   const outer = entries.length === 1 && Array.isArray(entries[0].value) ? entries[0] : undefined
-  const rows = outer && ['option', 'effect', 'immediate', 'after', 'trigger', 'available', 'allowed'].includes(outer.key)
+  const rows = outer && ['option', 'effect', 'immediate', 'after', 'trigger', 'available', 'allowed', 'complete_effect', 'remove_effect'].includes(outer.key)
     ? outer.value as ScriptEntry[] : entries
   if (type === 'condition') return conditionNotes(rows)
   const notes: string[] = []

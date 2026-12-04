@@ -216,8 +216,11 @@ class AuthorObservationQueue {
     const job = this.jobs.get(JSON.stringify([streamId, revision]));
     if (!job) return { status: 'unavailable' };
     const isComplete = this.inventory?.windowsComplete && this.inventory?.categoriesComplete;
+    const completedForStream = [...this.jobs.values()].filter((entry) => entry.streamId === streamId)
+      .reduce((count, entry) => count + entry.results.size, 0);
     return { status: job.reason ? 'unresolved' : job.total === job.results.size ? (isComplete ? 'complete' : 'partial') : 'pending',
       ...(job.reason ? { reason: job.reason } : {}), total: job.total ?? null, finished: job.results.size,
+      completedForStream,
       windowsComplete: this.inventory?.windowsComplete ?? null, categoriesComplete: this.inventory?.categoriesComplete ?? null };
   }
 }

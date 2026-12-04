@@ -35,6 +35,24 @@ test('panel directories and child groups load every page of applicable panels, i
   assert.deepEqual(queries.map((query) => [query.tier, query.parentGroupId]), [['main', undefined], [undefined, 'group:0']])
 })
 
+test('panel catalogue includes confirmed empty panels and keeps readable unconfirmed groups searchable', async () => {
+  const point = { streamId: 'fixture', revision: 2, semanticRevision: 'sem-fixture' }
+  const target = { subjectId: 'country:ABC' }
+  const groups = [
+    { groupId: 'game-panel', availability: { applicable: true, listing: 'available', observed: false } },
+    { groupId: 'unknown-reachability', availability: { applicable: true, listing: 'unconfirmed', observed: true } },
+    { groupId: 'decorative-window', availability: { applicable: true, listing: 'unconfirmed', observed: false } },
+    { groupId: 'foreign-window', availability: { applicable: false, listing: 'excluded', observed: true } },
+  ]
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
+    point,
+    api: { async *pages() { yield { items: groups } } },
+  })
+  assert.deepEqual(await panel.readGroups(target, signal), [groups[0]])
+  assert.deepEqual(await panel.readGroups(target, signal, '示例'), groups.slice(0, 2))
+  assert.deepEqual(await panel.readGroups(target, signal, undefined, 'parent'), groups.slice(0, 3))
+})
+
 test('object pagination replaces the page, reuses earlier pages and keeps reading through empty source pages', async () => {
   const requests = []
   const data = new Map([[undefined, { objects: [{ subjectId: 'country:A' }], next: 'empty' }],
@@ -106,6 +124,20 @@ test('the first broadcast view uses the bridge comparison for the pinned snapsho
   assert.deepEqual(seen, [['/v2/broadcast', 'save_pair', 20]])
   assert.deepEqual(panel.lastComparison, { fromRevision: 2, toRevision: 3, fromTime: '1936-01-04T05:00',
     toTime: '1936-01-05T05:00', origin: 'existing_pair' })
+})
+
+test('the broadcast window list respects the configured recent count and keeps its newest window selected', async () => {
+  const items = [1, 2, 3, 4].map(i => ({ windowId: String(i), startGameTime: `1936-01-0${i}T00:00` }))
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
+    point: { gameTime: '1936-01-05T00:00' }, prefs: { windowInterval: 'day', windowCount: 3 },
+    readWindows: async (_point, _end, count) => {
+      assert.equal(count, 3)
+      return { items, anchor: items[0].startGameTime }
+    },
+  })
+  await panel.selectWindows(signal)
+  assert.deepEqual(panel.windows.map(item => item.windowId), ['2', '3', '4'])
+  assert.equal(panel.selectedWindow.windowId, '4')
 })
 
 test('the chat checkbox pauses the current automatic items and rechecking resets both tabs while keeping sending enabled', async () => {

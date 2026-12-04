@@ -8,6 +8,7 @@ const { diagnostic, transaction } = require('./db');
 const { hashId } = require('./ingest');
 const { peekTextHeader, peekSharedTextHeader, TEXT_READER } = require('./textSave');
 const { workerReply } = require('./workerReply');
+const { python } = require('./tools');
 
 function shortHash(text) {
   return crypto.createHash('sha1').update(text).digest('hex').slice(0, 12);
@@ -211,11 +212,15 @@ class SaveWatcherV2 {
     });
     const worker = this.worker;
     const content = { contentDir: this.config.contentDir, dataDir: this.config.dataDir };
+    const viewer = this.config.saveViewerDir ? {
+      directory: this.config.saveViewerDir, python: python(this.config),
+      timeout: this.config.saveViewerTimeoutMs, maxBytes: this.config.artifactMaxSingleBytes,
+    } : undefined;
     const expected = this.config.inputMode === 'shared' ? { size: job.size, mtimeMs: job.mtimeMs } : undefined;
     const plan = expected && !job.full && this.config.saveDiff !== false
       ? peekSharedTextHeader(job.file).then(head => this.stopped ? null : this.diffPlan(job, head))
       : Promise.resolve(this.diffPlan(job));
-    plan.then(diff => this.stopped ? null : workerReply(worker, { file: job.file, diff, content, retainForWrite: true, expected }))
+    plan.then(diff => this.stopped ? null : workerReply(worker, { file: job.file, diff, content, retainForWrite: true, expected, viewer }))
       .then(async (payload) => {
         if (this.stopped) return;
         if (!payload.ok) throw new Error(payload.error);

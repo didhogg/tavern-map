@@ -14,7 +14,7 @@ const { contexts } = require('./guiScopes');
 const { DEFAULTS } = require('../config');
 
 const PARSER_VERSION = 'sem-9';
-const BUILD_REVISION = 4;
+const BUILD_REVISION = 9;
 
 function shortHash(text, len = 20) {
   return crypto.createHash('sha1').update(String(text)).digest('hex').slice(0, len);
@@ -330,7 +330,7 @@ class SemanticIndex {
   }
 
   writeBinding(insert, id, groupId, texts, row, lookup, parentId = null) {
-    const property = parentId ? 'pdx_tooltip' : 'text';
+    const property = parentId ? texts[0].property : 'text';
     const first = texts[0].element;
     const template = texts.map(({ value }) => value.trim()).reduce((joined, value) => {
       if (!joined) return value;
@@ -353,19 +353,18 @@ class SemanticIndex {
       format, unit, parentId ? 'extended' : 'main', status, first.name, first.elementType, property,
       ref.relativePath ?? null, ref.line, ref.byteStart, ref.byteEnd, ref.contentId ?? null, JSON.stringify(refs), this.revision,
       this.bindingOrder++, parentId, template, JSON.stringify(tokens));
-    return { id, label };
   }
 
   writePanel(insert, panel, lookup, parentId = null) {
     const { element, script, context } = panel;
     const groupId = this.nextId('group', parentId, element.location?.path, element.elementType, element.name, script?.name);
     const order = this.groupOrder++;
-    let title = null;
+    const declaredTitle = typeof element.attributes.title === 'string' ? element.attributes.title.trim() : '';
+    const title = lookup(declaredTitle || element.name);
     for (const row of panel.rows) {
       const names = row.texts.map(({ element: text }) => [text.location?.path, text.name]);
       const rowId = this.nextId('binding', groupId, names);
-      const item = this.writeBinding(insert, rowId, groupId, row.texts, row, lookup);
-      if (row === panel.title) title = item;
+      this.writeBinding(insert, rowId, groupId, row.texts, row, lookup);
       const tips = new Set();
       for (const tip of row.tips) {
         const key = tip.value.trim();
@@ -375,14 +374,21 @@ class SemanticIndex {
       }
     }
     const ref = this.guiRef(element, insert, {
-      titleSource: title ? 'first_row' : 'element_name', titleBindingId: title?.id ?? null,
+      titleSource: declaredTitle ? 'declared_window_title' : title ? 'window_localisation' : 'unprovided',
+      titleKey: title?.key ?? null,
+      titleTemplate: title?.raw_value || declaredTitle || null,
       contextType: script?.contextType ?? null, playerScope: Boolean(context.player),
       parentWindowToken: script?.parentWindowToken ?? null, parentWindowName: script?.parentWindowName ?? null,
+      nativeWindowEntry: this.nativeWindowTokens.has(String(script?.parentWindowToken || '').toLowerCase()),
+      authorCategoryKeys: (script?.links || []).filter((edge) => edge.kind === 'decision_category_entry' && edge.key)
+        .map((edge) => edge.key),
       parentScriptedGui: script?.parentScriptedGui ?? null,
       scriptedGuiName: script?.name ?? null, scriptedWindowName: script?.windowName ?? null,
     });
     const refs = script ? [ref, this.guiRef(script, insert)] : [ref];
-    insert.group.run(groupId, parentId, context.scope, title?.label || humanize(element.name), element.name, element.elementType,
+    if (title) refs.push({ kind: 'localisation', key: title.key, relativePath: title.source_file,
+      line: title.source_line, contentId: title.raw_line_content_id });
+    insert.group.run(groupId, parentId, context.scope, title?.display_text || declaredTitle, element.name, element.elementType,
       ref.relativePath ?? null, ref.line, ref.byteStart, ref.byteEnd, ref.contentId ?? null, order, parentId ? 'extended' : 'main',
       'defined', JSON.stringify(refs), this.revision);
     for (const sub of panel.groups) this.writePanel(insert, sub, lookup, groupId);
@@ -391,9 +397,26 @@ class SemanticIndex {
   writeGui(insert) {
     const graph = this.gui.graph;
     if (!graph) return {};
+    const language = this.config.language || 'l_simp_chinese';
+    const exportedLoc = new Map();
+    for (const row of graph.localisation || []) {
+      if (row.language !== language && row.language !== 'l_english') continue;
+      const id = row.language + '\0' + row.key;
+      const prior = exportedLoc.get(id);
+      // 工具导出了多个来源时，沿用桥接已经按游戏加载顺序确定的生效版本。
+      exportedLoc.set(id, prior === false || (prior && prior.raw_value !== row.value) ? false : {
+        key: row.key, raw_value: row.value, display_text: row.value, source_file: row.sourcePath,
+        source_line: row.location?.start?.line ?? null,
+      });
+    }
     const loc = new Map();
     const lookup = (key) => {
-      if (!loc.has(key)) loc.set(key, this.loc.lookup(key));
+      if (!loc.has(key)) {
+        const indexed = this.loc.lookup(key);
+        const authored = exportedLoc.get(language + '\0' + key) ?? exportedLoc.get('l_english\0' + key);
+        loc.set(key, authored && (!indexed || indexed.raw_value === authored.raw_value)
+          ? { ...authored, ...indexed } : indexed);
+      }
       return loc.get(key);
     };
     // 先依据作者树、文字和提示排出顺序，再写回原来的两张表。
@@ -401,6 +424,20 @@ class SemanticIndex {
     this.ids = new Map();
     this.groupOrder = 0;
     this.bindingOrder = 0;
+    // 游戏自己列出的引擎入口。未知或模组自定义的代号还需要对象可见性证据。
+    this.nativeWindowTokens = new Set();
+    try {
+      const doc = fs.readFileSync(path.join(this.playset.gameDir, 'common/scripted_guis/_documentation.md'), 'utf8');
+      const start = doc.indexOf('token must be one of the following:');
+      const end = doc.indexOf('parent_window_token =', start);
+      if (start >= 0 && end > start) {
+        const definition = doc.slice(doc.indexOf(':', start) + 1, end);
+        this.nativeWindowTokens = new Set(definition.toLowerCase().match(/[a-z][a-z0-9_]+/g) || []);
+      }
+    } catch (error) {
+      if (!['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) throw error;
+      this.log('缺少游戏的界面入口说明，保留作者判断与已声明入口。');
+    }
     for (const script of graph.scriptedGuis) {
       const ref = this.guiRef(script, insert);
       const scope = contexts[String(script.contextType || '').toLowerCase()]?.scope || 'unknown';

@@ -1256,6 +1256,7 @@ class BridgeV2 {
       status: this.indexBuild?.status || (agentTools?.complete ? 'available' : 'partial'),
       errors: this.indexBuild?.errors || {},
       agentTools,
+      panelTree: true,
       ...(this.authorObservations && { authorJudgement: this.authorObservations.status(this.activeStreamId(), this.activeSnapshot()?.revision) }),
       semanticRevision: revision,
       builtAt: getMeta(this.db, 'semanticBuiltAt'),
@@ -1468,6 +1469,12 @@ class BridgeV2 {
     }
     const pruned = this.history && params.snapshotRevision != null ? this.history.prunedError(stream.stream_id, snapshotRevision) : null;
     if (pruned) return pruned;
+    const compareFrom = params.compareFromRevision == null ? null : Number(params.compareFromRevision);
+    if (compareFrom !== null && (kind !== 'binding' || !params.groupId || !params.subjectId ||
+      !Number.isSafeInteger(compareFrom) || compareFrom < 1 || compareFrom >= snapshotRevision ||
+      !this.db.prepare('SELECT 1 FROM snapshots WHERE stream_id = ? AND revision = ?').get(stream.stream_id, compareFrom))) {
+      return { error: 'invalid_revision' };
+    }
     const filter = {
       s: stream.stream_id,
       sr: semanticRevision,
@@ -1477,11 +1484,13 @@ class BridgeV2 {
       sub: params.subjectId || null,
       g: params.groupId || null,
       pg: params.parentGroupId || null,
+      ancestor: params.ancestorGroupId || null,
       f: params.fieldId || null,
       q: params.q || null,
       t: params.tier || null,
       ia: params.includeNonApplicable === true || params.includeNonApplicable === 'true',
       rev: snapshotRevision,
+      ...(compareFrom !== null ? { compareFrom } : {}),
     };
     const filterHash = hashFilter(filter);
     let after = null;
@@ -1494,6 +1503,8 @@ class BridgeV2 {
     }
     const semanticContext = params.subjectId && (kind === 'group' || kind === 'binding')
       ? this.semanticReadingContext(stream, snapshotRevision, params.subjectId, kind === 'binding' || params.groupId ? 2 : 0) : null;
+    const earlierContext = compareFrom !== null && !this.history?.prunedError(stream.stream_id, compareFrom)
+      ? this.semanticReadingContext(stream, compareFrom, params.subjectId, 2) : null;
     if (kind === 'membership' && params.subjectId && /^country:[A-Z0-9_]+$/i.test(params.subjectId)) {
       return this.countryHoldings({ ...params, streamId: stream.stream_id, snapshotRevision, semanticRevision, filterHash, after, limit });
     }
@@ -1621,13 +1632,23 @@ class BridgeV2 {
         where.push('parent_group_id = ?');
         args.push(params.parentGroupId);
       }
+      if (params.ancestorGroupId) {
+        where.push(`group_id IN (
+          WITH RECURSIVE descendants(group_id) AS (
+            SELECT group_id FROM semantic_groups WHERE parent_group_id = ?
+            UNION ALL SELECT g.group_id FROM semantic_groups g JOIN descendants d ON g.parent_group_id = d.group_id
+          ) SELECT group_id FROM descendants)`);
+        args.push(params.ancestorGroupId);
+      }
       if (params.tier) {
         where.push('tier = ?');
         args.push(params.tier);
       }
       if (q) {
-        where.push('(group_id LIKE ? OR display_name LIKE ? OR element_name LIKE ?)');
-        args.push(q, q, q);
+        where.push(`(group_id LIKE ? OR display_name LIKE ? OR element_name LIKE ? OR EXISTS (
+          SELECT 1 FROM semantic_bindings b WHERE b.group_id = semantic_groups.group_id AND b.display_name LIKE ?
+        ))`);
+        args.push(q, q, q, q);
       }
       if (after) {
         where.push('(order_index, group_id) > (?, ?)');
@@ -1645,7 +1666,8 @@ class BridgeV2 {
       return this.semanticPage(kind, stream.stream_id, semanticRevision, snapshotRevision, page.map((r) => {
         const refs = JSON.parse(r.source_refs_json);
         const meta = refs[0] || {};
-        const category = semanticContext?.category(meta.scriptedGuiName);
+        const category = semanticContext?.category(meta.scriptedGuiName, meta.authorCategoryKeys);
+        const visibility = semanticContext?.visibility(meta.scriptedWindowName, meta.scriptedGuiName);
         const applicable = (!subjectScope || r.scope === subjectScope || r.scope === 'all' || r.scope === 'global')
           && (!semanticContext || !meta.playerScope || semanticContext.requested === semanticContext.player)
           && category?.hidden !== true;
@@ -1655,6 +1677,22 @@ class BridgeV2 {
           filled = title ? this.fillBinding(title, semanticContext) : { text: r.display_name, status: 'static', unresolved: [] };
         }
         const observed = availability.get(r.group_id) || { observed: false, observedBindings: 0, observedFields: 0, observedRecords: 0 };
+        const categoryTitle = category?.categories?.length === 1
+          ? semanticContext.lookup(category.categories[0].id) : null;
+        const template = categoryTitle?.raw_value || (meta.titleKey && semanticContext?.lookup(meta.titleKey)?.raw_value)
+          || meta.titleTemplate || semanticContext?.lookup(r.element_name)?.raw_value;
+        const title = template && semanticContext ? this.fillPanelText(template, textTokens(template, semanticContext.lookup, r.scope),
+          semanticContext, r.group_id, meta.playerScope) : null;
+        const panelTitle = title && !title.unresolved.length ? title.text : !semanticContext ? r.display_name || null : null;
+        // 适用于某类对象只是上下文。目录还需要游戏声明的入口，以及当前对象的可见性或关联数据。
+        // 窗口可能只是在该观察点没有打开。已挂到游戏入口并有实际读数的组仍可查看。
+        const mounted = Boolean(meta.parentWindowToken || meta.parentWindowName || meta.parentScriptedGui);
+        const decisionEntry = category?.categories?.some((item) => item.visible?.state === 'true' && item.allowed?.state === 'true');
+        const hasDataEvidence = observed.observedMain || observed.dataBindings > 0;
+        const confirmed = visibility !== 'false' && (category ? decisionEntry
+          : mounted && (visibility === 'true' || meta.nativeWindowEntry && observed.observedMain));
+        const listing = !applicable ? 'excluded'
+          : confirmed && (hasDataEvidence || panelTitle) ? 'available' : 'unconfirmed';
         const status = !semanticContext ? 'defined' : !applicable ? 'defined_not_applicable' : observed.observed ? 'observed' : 'applicable_no_readings';
         return {
           groupId: r.group_id,
@@ -1668,6 +1706,7 @@ class BridgeV2 {
           sourceRefs: refs,
           orderIndex: r.order_index,
           titleSource: meta.titleSource || null,
+          panelTitle,
           titleBindingId: meta.titleBindingId || null,
           contextType: meta.contextType || null,
           playerScope: Boolean(meta.playerScope),
@@ -1678,6 +1717,8 @@ class BridgeV2 {
           availability: {
             defined: true,
             applicable,
+            listing,
+            ...(visibility ? { authorVisibility: visibility } : {}),
             ...(category ? { authorCategory: category } : {}),
             observed: observed.observed,
             status,
@@ -1731,7 +1772,18 @@ class BridgeV2 {
     const rows = this.db.prepare(`SELECT b.* FROM semantic_bindings b${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY b.order_index, b.binding_id LIMIT ?`).all(...args, limit.value + 1);
     const page = rows.slice(0, limit.value);
     page.hasMore = rows.length > limit.value;
-    return this.semanticPage(kind, stream.stream_id, semanticRevision, snapshotRevision, page.map((r) => this.bindingItem(r, semanticContext)), total, limit, page, hasMore => hasMore ? encodeCursor({ t: 'semantics:binding', h: filterHash, a: [page.at(-1).order_index, page.at(-1).binding_id] }) : null);
+    return this.semanticPage(kind, stream.stream_id, semanticRevision, snapshotRevision, page.map((r) => {
+      const item = this.bindingItem(r, semanticContext);
+      if (compareFrom === null || !item.tokens.some((token) => token.status === 'scripted_unresolved')) return item;
+      const old = earlierContext ? this.fillBinding(r, earlierContext, item.sourceRefs) : null;
+      const next = item.filled;
+      const pending = [old, next].some((end) => end?.unresolved.some((slot) => slot.reason === 'author_observation_pending'));
+      const ready = old?.status === 'filled' && next?.status === 'filled';
+      item.comparison = { fromRevision: compareFrom, toRevision: snapshotRevision,
+        status: pending ? 'pending' : !ready ? 'unavailable' : old.text === next.text ? 'unchanged' : 'modified',
+        old: old?.status === 'filled' ? old.text : null, new: next?.status === 'filled' ? next.text : null };
+      return item;
+    }), total, limit, page, hasMore => hasMore ? encodeCursor({ t: 'semantics:binding', h: filterHash, a: [page.at(-1).order_index, page.at(-1).binding_id] }) : null);
   }
 
   bindingItem(r, context) {
@@ -1793,15 +1845,22 @@ class BridgeV2 {
     return {
       requested,
       player: player ? 'country:' + player.toUpperCase() : null,
-      category: (name) => {
+      category: (name, declaredIds) => {
         if (!name || !author) return null;
         if (!queue.categoriesByGui) return { status: author.reason ? 'unresolved' : 'pending', reason: author.reason };
-        const ids = queue.categoriesByGui.get(name);
+        const ids = declaredIds?.length ? new Set(declaredIds) : queue.categoriesByGui.get(name);
         if (!ids?.size) return null;
         const categories = [...ids].map(id => ({ id, ...queue.result(author, 'category', id, priority) }));
         const hidden = categories.every(item => item.visible?.state === 'false' || item.allowed?.state === 'false');
         return { hidden, status: categories.some(item => item.status === 'pending') ? 'pending'
           : categories.some(item => item.status === 'unresolved') ? 'unresolved' : 'available', categories };
+      },
+      visibility: (window, name) => {
+        if (!author || !window || !name) return null;
+        const result = queue.result(author, 'window', window, priority);
+        if (result.status === 'pending') return 'pending';
+        const states = new Set((result.visibility || []).filter(item => item.name === name).map(item => item.state));
+        return states.size === 1 ? states.values().next().value : states.size ? 'unresolved' : null;
       },
       scripted: (groupId, expression) => {
         if (!author) return {};
@@ -1837,12 +1896,16 @@ class BridgeV2 {
 
   fillBinding(row, context, refs = JSON.parse(row.source_refs_json)) {
     if (row.template == null) return { text: row.display_name || '', status: 'static', unresolved: [] };
-    return fillText(row.template, JSON.parse(row.tokens_json), context.lookup, (token) => {
-      if (refs[0]?.playerScope && context.requested !== context.player) return { reason: 'subject_not_applicable' };
+    return this.fillPanelText(row.template, JSON.parse(row.tokens_json), context, row.group_id, refs[0]?.playerScope);
+  }
+
+  fillPanelText(template, tokens, context, groupId, playerScope) {
+    return fillText(template, tokens, context.lookup, (token) => {
+      if (playerScope && context.requested !== context.player) return { reason: 'subject_not_applicable' };
       const items = context.readings(token);
       if (items.length > 1) return { reason: 'ambiguous_reading' };
       return items.length ? { value: items[0].value_text } : { reason: 'reading_unavailable' };
-    }, expression => context.scripted(row.group_id, expression));
+    }, expression => context.scripted(groupId, expression));
   }
 
   groupAvailability(context, groupIds) {
@@ -1851,10 +1914,15 @@ class BridgeV2 {
       const fields = new Set();
       const records = new Set();
       let observedBindings = 0;
+      let observedMain = false;
+      let dataBindings = 0;
       for (const binding of this.semantic.bindingsForGroup(groupId)) {
         if (JSON.parse(binding.source_refs_json)[0]?.playerScope && context.requested !== context.player) continue;
         let observed = false;
         const tokens = JSON.parse(binding.tokens_json);
+        if (!binding.parent_binding_id && tokens.some(token => token.fieldId || token.status === 'scripted_unresolved')) {
+          dataBindings += 1;
+        }
         for (const token of tokens) {
           const readings = context.readings(token);
           if (!readings.length) continue;
@@ -1865,11 +1933,16 @@ class BridgeV2 {
         if (!observed && tokens.some(token => token.status === 'scripted_unresolved')) {
           observed = Boolean(this.fillBinding(binding, context).scriptedFilled);
         }
-        if (observed) observedBindings += 1;
+        if (observed) {
+          observedBindings += 1;
+          if (!binding.parent_binding_id) observedMain = true;
+        }
       }
       result.set(groupId, {
         observed: observedBindings > 0,
+        observedMain,
         observedBindings,
+        dataBindings,
         observedFields: fields.size,
         observedRecords: records.size,
       });
@@ -1977,6 +2050,7 @@ class BridgeV2 {
   }
 
   changes(params = {}) {
+    if (params.groupId?.startsWith('engine:')) return this.enginePanelChanges(params);
     if (!this.changeReader) return this.changesLocal(params);
     const streamId = params.streamId || this.activeStreamId();
     if (!streamId) return this.changesLocal(params);
@@ -1989,6 +2063,66 @@ class BridgeV2 {
     return this.changeReader.read(pinned, this.semanticRevision())
       .then((result) => result.needsArchive ? this.changesLocal(pinned) : result)
       .catch((error) => ({ error: 'change_query_failed', message: error.message }));
+  }
+
+  async enginePanelChanges(params) {
+    const stream = this.resolveStream(params.streamId);
+    if (!stream) return { error: 'stream_not_found' };
+    const streamId = stream.stream_id;
+    const semanticRevision = this.semanticRevision();
+    if (params.semanticRevision && params.semanticRevision !== semanticRevision) {
+      return { error: 'stale_semantic_revision', expected: semanticRevision, received: params.semanticRevision };
+    }
+    const latest = this.latestRevision(streamId);
+    const fromRevision = Number(params.fromRevision ?? (latest == null ? null : Math.max(1, latest - 1)));
+    const toRevision = Number(params.toRevision ?? latest);
+    if (!Number.isSafeInteger(fromRevision) || !Number.isSafeInteger(toRevision) || fromRevision < 1 || fromRevision > toRevision) {
+      return { error: 'invalid_revision' };
+    }
+    const limit = pageLimit(params.limit, this.config);
+    if (limit.error) return limit;
+    const { subjectId, groupId, fieldId } = params;
+    const hash = hashFilter({ streamId, fromRevision, toRevision, subjectId, groupId, fieldId });
+    const cursor = params.cursor ? decodeCursor(params.cursor) : null;
+    if (params.cursor && (cursor?.t !== 'engine-panel-changes' || cursor.h !== hash || !Number.isSafeInteger(cursor.a) || cursor.a < 0)) {
+      return { error: 'invalid_cursor' };
+    }
+    const read = async (snapshotRevision) => {
+      const rows = new Map();
+      let cursor = null;
+      do {
+        const response = await this.enginePanelPage({ ...params, streamId, snapshotRevision, fieldId: undefined, cursor }, 'reading');
+        if (response.error) return response;
+        if (!['available', 'partial'].includes(response.coverage.status)) return { rows, unavailable: true };
+        for (const entry of response.items) rows.set(entry.fieldId, entry);
+        cursor = response.nextCursor;
+      } while (cursor);
+      return { rows };
+    };
+    const [from, to] = await Promise.all([read(fromRevision), read(toRevision)]);
+    if (from.error || to.error) return from.error ? from : to;
+    const missing = from.unavailable || to.unavailable || !from.rows.size || !to.rows.size;
+    const reportEnd = (entry) => entry ? { ...entry.value, observedAt: entry.observedAt } : null;
+    const items = [];
+    if (!missing && fromRevision !== toRevision) for (const field of [...new Set([...from.rows.keys(), ...to.rows.keys()])].sort()) {
+      if (fieldId && fieldId !== field) continue;
+      const a = from.rows.get(field);
+      const b = to.rows.get(field);
+      if (a && b && a.value.type === b.value.type && a.value.text === b.value.text) continue;
+      const changeType = !a ? 'added' : !b ? 'removed' : 'modified';
+      const delta = a && b && a.value.type === 'number' && b.value.type === 'number'
+        ? exactDelta(a.value.text, b.value.text) : { text: null, status: changeType === 'modified' ? 'not_numeric' : changeType };
+      items.push({ changeId: 'chg_' + hashFilter([hash, field]), changeType, subjectId: (b || a).subjectId,
+        fieldId: field, displayName: (b || a).keyRaw, entryOrdinal: 0, bindingIds: [], groupIds: [groupId], tier: 'main',
+        old: reportEnd(a), new: reportEnd(b), delta: delta.text, deltaStatus: delta.status,
+        evidence: { kind: 'author_report_diff', fromRevision, toRevision, causalEvidence: 'time_only_no_causal_claim' } });
+    }
+    const offset = cursor?.a || 0;
+    const page = items.slice(offset, offset + limit.value);
+    const hasMore = offset + page.length < items.length;
+    return { protocolVersion: 2, streamId, semanticRevision, fromRevision, toRevision, total: items.length,
+      coverage: { status: missing ? 'engine_panel_endpoint_unavailable' : 'complete' }, items: page, pageSize: limit.value, hasMore,
+      nextCursor: hasMore ? encodeCursor({ t: 'engine-panel-changes', h: hash, a: offset + page.length }) : null };
   }
 
   changesLocal(params = {}) {
@@ -2759,7 +2893,33 @@ class BridgeV2 {
     definition.sourceEvidence = sameSource
       ? await this.definitionEvidence.read(this.playset, def)
       : { status: 'unavailable', reason: 'original_playset_not_active' };
+    if (definition.sourceEvidence.trace) this.describeEventRoutes(definition, def.playsetId);
     return result;
+  }
+
+  describeEventRoutes(definition, playsetId) {
+    const { nodes, edges } = definition.sourceEvidence.trace;
+    const byId = new Map(nodes.map((node) => [node.id, node]));
+    const options = new Map((definition.payload.options || []).map((option) => [option.index, option]));
+    for (const edge of edges) {
+      const target = byId.get(edge.to);
+      const source = byId.get(edge.from);
+      if (edge.confidence !== 'confirmed' || source?.eventId !== definition.key || target?.kind !== 'event' ||
+          edge.metadata?.targetEventId !== target.eventId) continue;
+      const titleKey = target.metadata?.titleKey;
+      const title = titleKey && this.loc?.lookup(titleKey, null, playsetId)?.display_text;
+      const destination = title ? '触发「' + title + '」' : target.eventId === definition.key ? '再次触发本事件' : null;
+      if (!destination) continue;
+      const timing = edge.timing;
+      const delay = timing?.mode === 'fixed'
+        ? [['days', '天'], ['hours', '小时']].flatMap(([key, unit]) => /^\d+$/.test(timing[key]) ? [timing[key] + ' ' + unit] : []).join(' ') : '';
+      const text = (edge.conditions?.length ? '满足定义条件时，' : '') +
+        (delay ? delay + '后' : timing?.mode && timing.mode !== 'none' ? '按定义的时机' : '') + destination;
+      const owner = source.kind === 'option' ? options.get(source.metadata?.optionIndex) : source.kind === 'event' ? definition.payload : null;
+      if (!owner) continue;
+      const routes = owner.eventRoutes ??= [];
+      if (!routes.includes(text)) routes.push(text);
+    }
   }
 
   hydrateDefinition(def) {

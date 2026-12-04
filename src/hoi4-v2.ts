@@ -20,7 +20,8 @@ export type Status = {
       definitions?: { complete: boolean; gameMounted: boolean; gameReadable: boolean; launcherReadable: boolean
         unreadableDescriptors: number; unreadableMods: number } | null
     }
-    semanticGroups?: { status?: string; authorJudgement?: { status: string; finished: number; total: number | null } }
+    semanticGroups?: { status?: string; panelTree?: boolean; authorJudgement?: { status: string; finished: number; total: number | null
+      completedForStream?: number } }
     realtime?: { status?: string }
     pauseObservation?: { automaticAvailable?: boolean }
     savePublish?: { latestCheckpoint?: string | null }
@@ -46,6 +47,7 @@ export type Page<T> = {
   snapshotRevision?: number; catalogueRevision?: string; total?: number
   semanticRevision?: string; fromRevision?: number; toRevision?: number
   throughSeq?: number; nextAfter?: number
+  coverage?: { status: string }
 }
 export type Subject = { subjectId: string; kind: string; gameId: string; name: string; tag?: string | null; parentId?: string | null }
 export type PositionQuery = { lat: number; lng: number }
@@ -80,17 +82,19 @@ export type ValueChange = {
 }
 export type LocalText = { display?: string; rawValue?: string; raw?: string; ref?: string; status?: string; sourceFile?: string; sourceLine?: number }
 export type Script = { raw?: string | null; contentId?: string; rawStart?: number; rawEnd?: number }
-type Option = { name?: LocalText[]; raw?: string | null; index?: number; optionId?: string; effect?: Script | null; effectSummary?: string[] }
+type Option = { name?: LocalText[]; raw?: string | null; index?: number; optionId?: string; effect?: Script | null; effectSummary?: string[]; eventRoutes?: string[] }
 export type Definition = {
-  key: string; raw: string | null
-  payload: { triggerSummary?: string[]; title?: LocalText[]; desc?: LocalText[]; options?: Option[]; trigger?: Script | null; immediate?: Script | null; after?: Script | null; effect?: Script | null }
+  key: string; raw: string | null; kind?: string
+  payload: { triggerSummary?: string[]; title?: LocalText[]; desc?: LocalText[]; options?: Option[]; trigger?: Script | null; immediate?: Script | null; after?: Script | null; effect?: Script | null; eventRoutes?: string[]
+    available?: string | null; completeEffect?: string | null; removeEffect?: string | null }
 }
 export type Broadcast = {
   recordId: string; seq: number; category: 'log' | 'diff'; kind: string; title: string; source: string
   gameTime: string | null; observedAt: string; definition?: Definition; content?: ContentRef | null
   payload: {
     subjectId?: string; fieldId?: string; old?: ValueChange; new?: ValueChange
-    comparison?: SemanticChange['evidence'] & { delta?: string | null; unit?: string; name?: string; group?: string; fromTime?: string | null; toTime?: string | null }
+    comparison?: SemanticChange['evidence'] & { delta?: string | null; unit?: string; name?: string; group?: string; fromTime?: string | null; toTime?: string | null
+      bindingId?: string; parentBindingId?: string | null }
     log?: { countryName?: string; countryTag?: string | null; eventKey?: string; action?: string }
     raw?: ContentRef
     definition?: Definition | null; definitionStatus?: string
@@ -104,8 +108,9 @@ export type Broadcast = {
 }
 export type SemanticGroup = {
   groupId: string; parentGroupId: string | null; displayName: string; tier: string
-  elementName?: string; elementType?: string; presentationRole?: string
-  availability?: { status: string; observed: boolean; observedRecords: number; applicable?: boolean; authorCategory?: { status: string; hidden?: boolean } }
+  elementName?: string; elementType?: string; presentationRole?: string; panelTitle?: string | null
+  availability?: { status: string; observed: boolean; observedRecords: number; applicable?: boolean
+    listing?: 'available' | 'unconfirmed' | 'excluded'; authorCategory?: { status: string; hidden?: boolean } }
   readings?: { saveSection?: string }
 }
 export type SemanticBinding = {
@@ -114,6 +119,7 @@ export type SemanticBinding = {
   elementName?: string; expression?: string; sourceRefs?: { kind: string; rawValue?: string }[]
   parentBindingId?: string | null
   filled?: { text: string; status: string; unresolved: { raw: string; reason: string }[] }
+  comparison?: { status: 'pending' | 'unavailable' | 'unchanged' | 'modified'; old: string | null; new: string | null }
 }
 export type SemanticRegion = {
   regionId: string; partitionId: string; parentRegionId: string | null; displayName: string
@@ -126,6 +132,7 @@ type ChangeEnd = {
 }
 export type SemanticChange = {
   changeId: string; subjectId: string; fieldId: string; bindingIds: string[]; groupIds: string[]; tier?: string
+  displayName?: string
   old: ChangeEnd | null; new: ChangeEnd | null; delta: string | null
   evidence: { fromRevision: number; toRevision: number }
 }
@@ -413,8 +420,9 @@ export class Hoi4V2 {
     throw new Error('Windows 报告的检查点尚无法读取。')
   }
 
-  async record(recordId: string, streamId: string, signal: AbortSignal): Promise<Broadcast> {
-    const result = await this.json<{ streamId: string; record: Broadcast }>('/v2/records/' + encodeURIComponent(recordId), signal, { streamId })
+  async record(recordId: string, streamId: string, signal: AbortSignal, authorEvidence = false): Promise<Broadcast> {
+    const result = await this.json<{ streamId: string; record: Broadcast }>('/v2/records/' + encodeURIComponent(recordId), signal,
+      { streamId, ...(authorEvidence ? { authorEvidence: 'true' } : {}) })
     if (result.streamId !== streamId || result.record?.recordId !== recordId) throw new Error('事件详情与选中的战役记录不一致。')
     return result.record
   }

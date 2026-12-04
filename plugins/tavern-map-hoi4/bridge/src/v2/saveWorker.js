@@ -11,6 +11,7 @@ const { connectDb } = require('./db');
 const { SnapshotIngestor } = require('./ingest');
 const { LocIndex } = require('./loc');
 const { EventStoreV2 } = require('./eventStore');
+const { viewerText } = require('./saveViewer');
 
 let prepared;
 
@@ -68,25 +69,38 @@ parentPort.on('message', (job) => {
       return;
     }
     const t0 = Date.now();
-    const buf = fs.readFileSync(job.file);
+    let buf = fs.readFileSync(job.file);
     const st = fs.statSync(job.file);
     if (job.expected && (buf.length !== job.expected.size || st.size !== job.expected.size ||
       st.mtimeMs !== job.expected.mtimeMs)) throw new Error('共享存档正在写入，下次再读');
     const sha = crypto.createHash('sha256').update(buf).digest('hex');
     const base = { ok: true, sourceSha256: sha, sourceFile: job.file, sourceSize: st.size, sourceMtimeMs: st.mtimeMs };
     // save_as_binary=no writes a plain-text save (HOI4txt); otherwise HOI4bin.
-    if (!isTextSave(buf)) {
+    const converted = Boolean(job.viewer && buf.subarray(0, 7).toString('ascii') === 'HOI4bin');
+    if (!isTextSave(buf) && !converted) {
       parsed(job, { ...base, mode: 'full', save: parseBinary(buf) });
       return;
+    }
+    let convertedSave;
+    if (converted) {
+      buf = viewerText(job.file, buf, job.viewer);
+      convertedSave = parseTextSaveBuffer(buf);
+      if (!convertedSave.gameUniqueId || !convertedSave.date?.gameTime || !convertedSave.countryCount
+        || !convertedSave.stateCount || !convertedSave.provinceCount) {
+        throw new Error('Viewer 转换后缺少战役、日期或区划，原有观察点仍可用');
+      }
+      // 区分转换后的文字和游戏直接写出的文字，避免格式边界被当成游戏变化。
+      convertedSave.reader += '+viewer';
     }
     // The whole save is kept, compressed: the next save is diffed against it and
     // old windows are worked out from it.
     const packed = pack(buf);
+    const archiveId = converted ? crypto.createHash('sha256').update(buf).digest('hex') : sha;
     const archive = job.content
-      ? { id: sha, length: buf.length, path: writePackedFile(job.content, sha, packed) }
-      : { id: sha, length: buf.length, ext: packed.ext, data: packed.data };
+      ? { id: archiveId, length: buf.length, path: writePackedFile(job.content, archiveId, packed) }
+      : { id: archiveId, length: buf.length, ext: packed.ext, data: packed.data };
     let diffError = null;
-    if (job.diff) {
+    if (job.diff && !converted) {
       try {
         const oldFile = job.diff.baselineFile;
         const oldBuf = unpack(oldFile, fs.readFileSync(oldFile));
@@ -105,7 +119,7 @@ parentPort.on('message', (job) => {
         diffError = e && e.message ? e.message : String(e);
       }
     }
-    parsed(job, { ...base, mode: 'full', save: parseTextSaveBuffer(buf), archive, diffError });
+    parsed(job, { ...base, mode: 'full', save: convertedSave ?? parseTextSaveBuffer(buf), archive, diffError });
   } catch (e) {
     parentPort.postMessage({ ok: false, error: e?.message || String(e), code: e?.code, reason: e?.reason, detail: e?.detail });
   }
