@@ -15,66 +15,98 @@ const client = new Hoi4V2('http://127.0.0.1:48141', 'test-only')
 const json = (value) => Response.json({ protocolVersion: 2, streamId: 'fixture', ...value })
 const names = { fields: new Map(), subjects: new Map() }
 
-test('panel directories and child groups load every page of applicable panels, including unread panels', async () => {
+test('作者报告的列表在面板和变化详情中保留名称、数值及说明', async () => {
+  const { authorReadingEntries, readableChange, readableReading, readingTitle } = await import('../src/hoi4-v2-display.ts')
+  const labels = { timed_entry: '恢复铁路通车', timed_entry_desc: '维修期间铁路运力暂时下降。' }
+  const fieldId = 'engine:decisions.active'
+  const row = { fieldId, subjectId: 'country:XXX', keyRaw: 'active',
+    value: { type: 'object', json: [{ id: 'timed_entry', name: '恢复铁路通车', days_left: 0 }, { name: '开放港口', days_left: 5 }],
+      labels, status: 'present' } }
+  assert.equal(readableReading(row, names), true)
+  assert.equal(readingTitle(row, names), '进行中')
+  assert.deepEqual(authorReadingEntries(row), [
+    { text: '恢复铁路通车\n剩余天数  0 天', notes: ['恢复铁路通车\n维修期间铁路运力暂时下降。'] },
+    { text: '开放港口\n剩余天数  5 天', notes: [] },
+  ])
+  assert.match(readingValue(row, names), /恢复铁路通车[\s\S]*开放港口/)
+  const change = { category: 'diff', source: 'snapshot_diff', payload: {
+    subjectId: row.subjectId, fieldId, old: { valueJson: [] }, new: { valueJson: row.value.json, labels },
+  } }
+  assert.equal(readableChange(change, names), true)
+  const added = recordParts(change, names).find(part => part.label === '新增').text
+  assert.match(added, /恢复铁路通车\n  剩余天数  0 天/)
+  assert.match(added, /开放港口\n  剩余天数  5 天/)
+})
+
+test('作者判断完成后刷新打开面板子组里等待中的文字', () => {
+  const group = { groupId: 'group:parent' }
+  const child = { groupId: 'group:child' }
+  const row = { value: { text: '〔判断中〕' }, presentation: { pending: true } }
+  const blocks = new Map([
+    [group.groupId, { main: { entries: [] }, extended: { entries: [] }, children: [child] }],
+    [child.groupId, { main: { entries: [] }, extended: { entries: [row] }, children: [] }],
+  ])
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), { blocks })
+  assert.equal(panel.pendingAuthorText(group), true)
+  row.presentation.pending = false
+  assert.equal(panel.pendingAuthorText(group), false)
+  child.titlePending = true
+  assert.equal(panel.pendingAuthorText(group), true)
+})
+
+test('数据和广播的面板列表只列作者报告里有名称、有内容的面板，并读完所有分页', async () => {
   const point = { streamId: 'fixture', revision: 2, semanticRevision: 'sem-fixture' }
-  const visible = Array.from({ length: 510 }, (_, index) => ({
-    groupId: 'group:' + index, displayName: '面板 ' + index, presentationRole: 'panel', availability: { observed: index > 0, applicable: true },
-  }))
   const queries = []
-  const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
-    point,
+  const engine = Array.from({ length: 130 }, (_, index) => ({ groupId: 'engine:s' + index, displayName: '栏目 ' + index,
+    availability: { observed: true } }))
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), { point, tab: 'data',
     api: { async *pages(_path, query) {
       queries.push(query)
-      yield { items: [{ ...visible[0], groupId: 'other-country', availability: { observed: false, applicable: false } }] }
-      for (let start = 0; start < visible.length; start += 75) yield { items: visible.slice(start, start + 75) }
+      for (let start = 0; start < engine.length; start += 50) yield { items: engine.slice(start, start + 50) }
+      yield { items: [{ groupId: 'engine:world', displayName: '世界', availability: { observed: false } },
+        { groupId: 'engine:raw', displayName: 'raw_section_name', availability: { observed: true } }] }
     } },
   })
-  const target = { subjectId: 'country:ABC' }
-  assert.deepEqual(await panel.readGroups(target, signal), visible)
-  assert.deepEqual(await panel.readGroups(target, signal, undefined, visible[0].groupId), visible)
-  assert.deepEqual(queries.map((query) => [query.tier, query.parentGroupId]), [['main', undefined], [undefined, 'group:0']])
-})
-
-test('panel catalogue includes confirmed empty panels and keeps readable unconfirmed groups searchable', async () => {
-  const point = { streamId: 'fixture', revision: 2, semanticRevision: 'sem-fixture' }
-  const target = { subjectId: 'country:ABC' }
-  const groups = [
-    { groupId: 'game-panel', availability: { applicable: true, listing: 'available', observed: false } },
-    { groupId: 'unknown-reachability', availability: { applicable: true, listing: 'unconfirmed', observed: true } },
-    { groupId: 'decorative-window', availability: { applicable: true, listing: 'unconfirmed', observed: false } },
-    { groupId: 'foreign-window', availability: { applicable: false, listing: 'excluded', observed: true } },
-  ]
-  const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
-    point,
-    api: { async *pages() { yield { items: groups } } },
-  })
-  assert.deepEqual(await panel.readGroups(target, signal), [groups[0]])
-  assert.deepEqual(await panel.readGroups(target, signal, '示例'), groups.slice(0, 2))
-  assert.deepEqual(await panel.readGroups(target, signal, undefined, 'parent'), groups.slice(0, 3))
-})
-
-test('country details reach both game panels and all pages of raw save groups with an independent checkbox scope', async () => {
-  const point = { streamId: 'fixture', revision: 2, semanticRevision: 'sem-fixture' }
-  const target = { subjectId: 'country:ABC' }
-  const panel = Object.assign(Object.create(Hoi4Panel.prototype), { point, tab: 'data',
-    status: { coverage: { semanticGroups: { panelTree: true } } },
-    api: { async *pages(_path, query) {
-      if (query.source === 'save') {
-        yield { items: [{ groupId: 'save:country.variable', readings: { saveSection: 'country.variable' } }] }
-        yield { items: [{ groupId: 'save:country.capital', readings: { saveSection: 'country.capital' } }] }
-      } else if (query.source === 'engine') yield { items: [{ groupId: 'engine:overview' }] }
-      else yield { items: [{ groupId: 'group:root', availability: { applicable: true, listing: 'available' } }] }
-    } },
-  })
-  const lookup = async (source) => {
+  const lookup = async (id, parent, source) => {
     const ids = []
-    for await (const page of panel.panelPages(target.subjectId, point, signal, undefined, undefined, true, source))
-      ids.push(...page.map(group => group.groupId))
+    for await (const page of panel.panelPages(id, point, signal, undefined, parent, true, source)) ids.push(...page.map(group => group.groupId))
     return ids
   }
-  assert.deepEqual(await lookup(), ['group:root', 'engine:overview', 'save:country.variable', 'save:country.capital'])
-  assert.deepEqual(await lookup('save'), ['save:country.variable', 'save:country.capital'])
-  assert.deepEqual(await lookup('panel'), ['group:root', 'engine:overview'])
+  assert.deepEqual(await lookup('country:ABC'), engine.map(group => group.groupId))
+  assert.deepEqual(queries.map(query => query.source), ['engine'])
+  assert.deepEqual(await lookup('country:ABC', 'engine:s0'), [])
+  assert.deepEqual(await lookup('country:ABC', undefined, 'save'), [])
+  assert.deepEqual(await lookup('state:12'), [])
+  assert.equal(queries.length, 1)
+})
+
+test('作者报告只显示游戏里查得到名称的条目，编号、空位和重复读数不显示', async () => {
+  const { authorReadingEntries, readableReading, titleOf, recordParts: parts } = await import('../src/hoi4-v2-display.ts')
+  const row = (keyRaw, json, labels) => ({ fieldId: 'engine:x.' + keyRaw, subjectId: 'country:AAA', keyRaw, value: { json, labels, status: 'present' } })
+  assert.equal(readingValue(row('ruling_party', 'communist', { communist: '威权社会主义' }), names), '威权社会主义')
+  assert.equal(readableReading(row('focus_tree', 'china_focus'), names), false)
+  const factions = row('factions', [{ members: ['PER'], ideology: 'conservative', template: 'faction_template_generic', ours: false },
+    { members: [], ideology: null, template: null, ours: false }], { PER: '伊朗', conservative: '保守主义' })
+  assert.deepEqual(authorReadingEntries(factions, names), [{ text: '成员  伊朗\n意识形态  保守主义\n我方阵营  否', notes: [] }])
+  const laws = row('laws', { economy: { id: 'law_x_1', name: 'law_x_1' }, trade_laws: { id: 'free', name: '自由贸易' } })
+  assert.equal(readingValue(laws, names), '贸易法  自由贸易')
+  const states = row('list', [{ id: 283, category: 'suburb', civ: 1, manpower: 16500329, name: '兰山' },
+    { id: 284, category: 'rural', civ: 0, name: 'STATE_284' }], { suburb: '郊区' })
+  assert.equal(readingValue(states, names), '• 兰山\n  类别  郊区\n  民用工厂  1\n  人力  16,500,329')
+  const fieldId = 'engine:military.stockpile'
+  const change = { category: 'diff', source: 'snapshot_diff', payload: { subjectId: 'country:AAA', fieldId,
+    old: { valueJson: [{ equipment: 'a_1', name: '甲', amount: 1 }, { name: '乙', amount: 2 }] },
+    new: { valueJson: [{ equipment: 'a_1', name: '甲', amount: 3 }, { name: '丙', amount: 1 }] } } }
+  assert.equal(titleOf(change, names), '国家 · 装备库存  变化：甲；新增：丙；移除：乙')
+  const detail = parts(change, names)
+  assert.equal(detail.find(part => part.label === '变化').text, '甲  数量  1 → 3')
+  assert.match(detail.find(part => part.label === '新增').text, /丙\n  数量  1/)
+  assert.match(detail.find(part => part.label === '移除').text, /乙\n  数量  2/)
+  const scalar = { ...change, payload: { ...change.payload, fieldId: 'engine:overview.political_power', old: { valueJson: 6.57737 },
+    new: { valueJson: 7.1 }, comparison: { delta: '+0.52263' } } }
+  assert.equal(titleOf(scalar, names), '国家 · 政治点数  6.58 → 7.1（变化量 +0.52）')
+  const hidden = { ...change, payload: { ...change.payload, fieldId: 'engine:focus.tree', old: { valueJson: 'a_tree' }, new: { valueJson: 'b_tree' } } }
+  assert.equal(titleOf(hidden, names), '')
 })
 
 test('a changed game row keeps its parent and does not repeat a change already shown by the row', async () => {
@@ -390,7 +422,7 @@ test('exact decimal strings and full event parts survive display formatting', ()
   const parts = recordParts(a, names)
   assert.equal(parts.find((part) => part.label === '游戏定义正文').text, text)
   assert.equal(parts.filter((part) => part.label?.startsWith('候选选项')).length, 2)
-  assert.ok(parts.some((part) => part.text === '实机日志未记录选项。'))
+  assert.ok(!parts.some((part) => /未记录|未取得|暂无/.test(part.text)))
   assert.equal(readingValue({ fieldId: 'mod.decimal', keyRaw: 'mod.decimal',
     value: { text: '25.16790', status: 'present' } }, names), '25.16790')
   const dynamic = { fields: new Map([['mod.decimal', { originalKey: 'raw', displayName: '[?ROOT.raw|2]美元' }]]), subjects: new Map() }
@@ -482,17 +514,32 @@ test('event and reading presentations keep story and values without forwarding s
     } } }
   assert.equal(titleOf(event, names), '游戏内新闻')
   const text = recordParts(event, names).map((p) => p.text).join('\n')
-  assert.match(text, /第一段。\n\n〔游戏内称谓待解析〕继任/)
+  assert.match(text, /第一段。\n\n…继任/)
   assert.match(text, /政治点数 \+30/)
   assert.match(text, /稳定度 −10 个百分点/)
-  assert.match(text, /暂无法解释/)
-  assert.match(text, /实机日志未记录选项/)
+  assert.doesNotMatch(text, /无法解释|未记录|待解析/)
   assert.doesNotMatch(text, /add_|example\.5|country_event|Get_|§|\+99/)
   const reading = { subjectId: 'country:XYZ', fieldId: 'mod.test', keyRaw: 'test_variable',
     presentation: { group: '面板', name: '有效读数', unit: 'billion' },
     value: { type: 'fixed_8', text: '0.97846', raw: '97846', status: 'present' }, source: 'save:abcdef', observedAt: '2026-11-30' }
   assert.match(readingLines(reading, names).join('\n'), /有效读数 · 0\.97846 十亿/)
   assert.doesNotMatch(readingLines(reading, names).join('\n'), /XYZ|test_variable|abcdef|原始值/)
+})
+
+test('广播保留作者给出的正文和选项，即使其中一个称谓还未解出', async () => {
+  const { titleOf } = await import('../src/hoi4-v2-display.ts')
+  const event = { category: 'log', kind: 'game_event', title: 'example.1', payload: { definition: { payload: {
+    title: [{ status: 'resolved', display: '铁路通车' }],
+    desc: [{ status: 'dynamic_unresolved', display: '铁路已在[ROOT.GetName]恢复通车。' }],
+    options: [{ name: [{ status: 'dynamic_unresolved', display: '向[ROOT.GetLeader]报告' }] },
+      { name: [{ status: 'missing_loc', display: 'example.1.b' }] }],
+  } } } }
+  assert.equal(titleOf(event, names), '铁路通车')
+  assert.equal(titleOf({ ...event, title: '铁路全线通车' }, names), '铁路全线通车')
+  const text = recordParts(event, names).map(part => part.text).join('\n')
+  assert.match(text, /铁路已在…恢复通车。/)
+  assert.match(text, /向…报告/)
+  assert.doesNotMatch(text, /ROOT|example\.1|暂无可读正文/)
 })
 
 test('panel display uses the bridge title and filled row with an explicit marker for missing values', async () => {
@@ -503,7 +550,7 @@ test('panel display uses the bridge title and filled row with an explicit marker
   const binding = { bindingStatus: 'resolved', displayName: '建筑占比', filled: { text: '建筑占比：27% [NextValue]',
     unresolved: [{ raw: '[NextValue]', reason: 'author_observation_pending' }] } }
   assert.equal(bindingTitle(binding), '建筑占比')
-  assert.equal(panelText(binding), '建筑占比：27% 〔判断中〕')
+  assert.equal(panelText(binding), '建筑占比：27% …')
 })
 
 test('whole-panel selection tracks hidden children, toggles mixed, clears extensions and preserves sibling rules', async () => {

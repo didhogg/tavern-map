@@ -69,9 +69,10 @@ export function fieldMatches(rule: string, fieldId: string): boolean {
   return rule === fieldId || (rule.includes('@*') && fieldKind(fieldId) === rule)
 }
 export type ContentRef = { contentId: string; offset?: number | null; length?: number | null }
+export type AuthorLabels = Record<string, string>
 export type Reading = {
   recordId: string; subjectId: string; fieldId: string; entryOrdinal: number; keyRaw: string
-  value: { type: string; text: string | null; json: unknown; raw: string | null; status: string }
+  value: { type: string; text: string | null; json: unknown; raw: string | null; status: string; labels?: AuthorLabels }
   source: string; observedAt: string; content: ContentRef | null
   bindingIds?: string[]; groupIds?: string[]; tier?: string
   presentation?: { name: string; group: string; unit?: string; panelRow?: boolean; rawSave?: boolean; parentBindingId?: string | null; pending?: boolean }
@@ -79,6 +80,7 @@ export type Reading = {
 export type ValueChange = {
   revision?: number; valueText?: string | null; valueType?: string; valueJson?: unknown
   status?: string; observedAt?: string; contentId?: string | null; contentOffset?: number | null; contentLength?: number | null
+  labels?: AuthorLabels
 }
 export type LocalText = { display?: string; rawValue?: string; raw?: string; ref?: string; status?: string; sourceFile?: string; sourceLine?: number }
 export type Script = { raw?: string | null; contentId?: string; rawStart?: number; rawEnd?: number }
@@ -108,7 +110,7 @@ export type Broadcast = {
 }
 export type SemanticGroup = {
   groupId: string; parentGroupId: string | null; displayName: string; tier: string
-  elementName?: string; elementType?: string; presentationRole?: string; panelTitle?: string | null
+  elementName?: string; elementType?: string; presentationRole?: string; panelTitle?: string | null; titlePending?: boolean
   availability?: { status: string; observed: boolean; observedInSubgroups?: boolean; observedRecords: number; applicable?: boolean
     listing?: 'available' | 'unconfirmed' | 'excluded'; authorCategory?: { status: string; hidden?: boolean } }
   readings?: { saveSection?: string }
@@ -130,6 +132,7 @@ export type SemanticPartition = { partitionId: string; displayName: string; stat
 type ChangeEnd = {
   text?: string | null; json?: unknown; type?: string; observedAt?: string; status?: string
   contentId?: string | null; contentOffset?: number | null; contentLength?: number | null
+  labels?: AuthorLabels
 }
 export type SemanticChange = {
   changeId: string; subjectId: string; fieldId: string; bindingIds: string[]; groupIds: string[]; tier?: string

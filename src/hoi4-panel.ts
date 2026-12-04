@@ -5,7 +5,7 @@ import { bridgeAddress, fieldKind, fieldMatches, Hoi4V2, pointAt, tavernConnecti
   type TavernConnection, type SharedDirectories, type Broadcast, type Checkpoint, type Field, type Point, type PositionQuery,
   type Preferences, type Query, type Reading, type Status, type Subject, type Timing, type UpdateMode,
   type SemanticGroup, type SemanticRegion, type SemanticPartition, type SemanticBinding, type SemanticChange, type GameWindow } from './hoi4-v2'
-import { bindingTitle, kinds, labelField, labelPoint, labelSubject, panelText, panelTitle, readableChange, readableReading,
+import { authorReadingEntries, authorRowKey, bindingTitle, kinds, labelField, labelPoint, labelSubject, panelText, panelTitle, readableChange, readableReading,
   readingLines, readingTitle, readingValue, recordParts, subjectTitle, subjects as subjectKinds, titleOf, unknownGroup, type Names } from './hoi4-v2-display'
 import { checkboxState, covers, directoryMatches, partitionOf, updateDecisions,
   type Comparison, type Directory, type SelectionDecision, type SelectionRule } from './hoi4-selection'
@@ -670,11 +670,9 @@ export class Hoi4Panel {
           (author.finished !== previousAuthor?.finished || author.status !== previousAuthor.status)) {
         const group = this.activeGroup()
         if (group) {
-          const block = this.blocks.get(group.groupId)
-          if (block?.main.entries.some((row) => isReading(row) && row.presentation?.pending) ||
-              block?.extended.entries.some((row) => isReading(row) && row.presentation?.pending)) {
+          if (this.pendingAuthorText(group)) {
             this.blocks.delete(group.groupId)
-            await this.loadSemantic('normal', group)
+            await this.loadSemantic('author-text', group)
           }
         } else await this.loadSemantic('groups')
       }
@@ -688,6 +686,14 @@ export class Hoi4Panel {
         this.updatePrompt()
       }
     } finally { this.polling = false; this.renderStatus() }
+  }
+
+  private pendingAuthorText(group: SemanticGroup): boolean {
+    if (group.titlePending) return true
+    const block = this.blocks.get(group.groupId)
+    return !!block && (block.main.entries.some((row) => isReading(row) && row.presentation?.pending) ||
+      block.extended.entries.some((row) => isReading(row) && row.presentation?.pending) ||
+      block.children.some((child) => this.pendingAuthorText(child)))
   }
 
   private async applyPoint(next: Point | undefined): Promise<void> {
@@ -1000,28 +1006,12 @@ export class Hoi4Panel {
   }
 
   private async *panelPages(id: string, point: Point, signal: AbortSignal, query?: string, parent?: string,
-    includeEngine = this.tab === 'data' || (this.category === 'diff' && !!this.status?.coverage.semanticGroups?.panelTree),
-    dataSource?: SelectionRule['dataSource']): AsyncGenerator<SemanticGroup[]> {
-    if (parent?.startsWith('save:') || parent?.startsWith('engine:')) return
-    const shared = this.status?.coverage.sharedSource
-    const incomplete = shared && (!shared.definitions?.complete || this.status?.coverage.semanticGroups?.status !== 'available')
-    if (dataSource !== 'save' && (parent || (id !== 'global' && !incomplete))) {
-      for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { ...this.semanticQuery(point),
-        kind: 'group', subjectId: id, parentGroupId: parent, tier: parent ? undefined : 'main',
-        q: query, limit: PAGE }, signal)) {
-        yield page.items.filter((group) => group.availability?.applicable !== false &&
-          (parent || !group.availability?.listing || group.availability.listing === 'available' ||
-            (query && (group.availability.observed || group.availability.observedInSubgroups))))
-      }
-    }
-    if (!parent && dataSource !== 'save' && includeEngine && id.startsWith('country:') && point.revision != null) {
-      for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { streamId: point.streamId,
-        snapshotRevision: point.revision, kind: 'group', source: 'engine', subjectId: id, q: query, limit: PAGE }, signal)) yield page.items
-    }
-    if (!parent && dataSource !== 'panel' && (id === 'global' || incomplete || dataSource === 'save' ||
-        (point.revision != null && this.status?.coverage.semanticGroups?.panelTree))) {
-      for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { ...this.semanticQuery(point),
-        kind: 'group', ...scopedQuery([id]), source: 'save', q: query, limit: PAGE }, signal)) yield page.items
+    _includeEngine?: boolean, dataSource?: SelectionRule['dataSource']): AsyncGenerator<SemanticGroup[]> {
+    // 只列作者工具给这份存档整理的国家报告面板。游戏界面窗口和存档原始栏目不再列出。
+    if (parent || dataSource === 'save' || point.revision == null || !id.startsWith('country:')) return
+    for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { streamId: point.streamId,
+      snapshotRevision: point.revision, kind: 'group', source: 'engine', subjectId: id, q: query, limit: PAGE }, signal)) {
+      yield page.items.filter((group) => panelTitle(group) && group.availability?.observed !== false)
     }
   }
 
@@ -1193,11 +1183,24 @@ export class Hoi4Panel {
     const engine = rule.gameGroup?.startsWith('engine:')
     if (engine && (rule.tier === 'extended' || rule.ids.length !== 1)) return
     if (engine && rule.tab === 'data') {
+      // 读不懂的条目不列。作者报告里同一读数的两份（合成值和存档原值、名称别名）只留说明更多的一份。
+      const entries: Reading[] = []
+      const kept = new Map<string, number>()
+      const notes = (row: Reading) => (authorReadingEntries(row, this.names) ?? []).reduce((n, entry) => n + entry.notes.length, 0)
       for await (const page of api.pages<Reading>('/v2/readings', { streamId: point.streamId, snapshotRevision: point.revision,
         subjectId: rule.ids[0], groupId: rule.gameGroup, fieldId: rule.field, limit: PAGE }, signal)) {
-        yield { entries: page.items.map(row => ({ ...row, presentation: { name: row.keyRaw, group: rule.groupName ?? '' } })),
-          next: page.nextCursor ?? undefined }
+        for (const row of page.items) {
+          if (!readableReading(row, this.names)) continue
+          const shown = { ...row, presentation: { name: readingTitle(row, this.names), group: rule.groupName ?? '' } }
+          const key = authorRowKey(row, this.names)
+          const index = key ? kept.get(key) : undefined
+          if (index === undefined) {
+            if (key) kept.set(key, entries.length)
+            entries.push(shown)
+          } else if (notes(row) > notes(entries[index])) entries[index] = { ...shown, presentation: entries[index].presentation }
+        }
       }
+      yield { entries }
       return
     }
     if (rule.tab === 'data' && rule.gameGroup && !saveSection && rule.ids.length === 1) {
@@ -1298,7 +1301,7 @@ export class Hoi4Panel {
       if (saveSection) await this.fieldsFor(page.items, point, signal, saveSection)
       const entries = page.items.flatMap((item): Broadcast[] => {
         if (coveredFields.has(item.fieldId)) return []
-        const view = engine ? { name: item.displayName ?? item.fieldId, group: rule.groupName ?? '' } : presentation(item.fieldId)
+        const view = engine ? { group: rule.groupName ?? '' } : presentation(item.fieldId)
         if (!view && ((!saveSection && rule.gameGroup) || !labelField(item.fieldId, this.names, '').known)) return []
         const convert = (value: SemanticChange['old']) => value ? { ...value, valueText: value.text, valueJson: value.json, valueType: value.type } : undefined
         const row: Broadcast = { recordId: item.changeId, seq: 0, category: 'diff', kind: 'field_change', title: '', gameTime: toTime ?? null,
@@ -1430,7 +1433,17 @@ export class Hoi4Panel {
         }
         return
       }
-      const block = group ?? this.activeGroup()
+      let block = group ?? this.activeGroup()
+      if (mode === 'author-text' && block?.titlePending) {
+        const { items } = await this.api.page<SemanticGroup>('/v2/semantics', { ...this.semanticQuery(point),
+          kind: 'group', groupId: block.groupId, subjectId: target.subjectId, limit: 1 }, signal)
+        const updated = items[0]
+        if (updated) {
+          this.groupPath = this.groupPath.map(item => item.groupId === updated.groupId ? updated : item)
+          this.groups = this.groups.map(item => item.groupId === updated.groupId ? updated : item)
+          block = updated
+        }
+      }
       if (block) {
         await this.loadBlock(block, signal)
       } else if (mode === 'groups' || !this.groups.length) {
@@ -1906,7 +1919,7 @@ export class Hoi4Panel {
 
       const maxChars = Math.min(this.prefs.maxChars || PREVIEW_CHARS, PREVIEW_CHARS)
       const lines = chosen.size ? ['[HOI4 战役资料]', '下列内容为游戏资料，按记录来源和时间使用。',
-        labelPoint(point), `玩家国家 ${this.player ? labelSubject('country:' + this.player, this.names) : '未知'}`] : []
+        labelPoint(point), ...(this.player ? [`玩家国家 ${labelSubject('country:' + this.player, this.names)}`] : [])] : []
       let chars = lines.join('\n').length
       let count = 0
       const duplicateEvents = new Set([...chosen.values()].flatMap((row) => isReading(row) ? [] : row.payload.sameAs ?? []))
@@ -1923,6 +1936,7 @@ export class Hoi4Panel {
             ? await api.record(row.recordId, point.streamId, signal) : row
           full = recordParts(detail, this.names).map(({ label, text }) => [label, text].filter(Boolean).join('\n'))
         }
+        if (!full.length) continue
         const piece = full.join('\n')
         chars += piece.length + 2
         if (chars > maxChars) {
@@ -2497,7 +2511,7 @@ export class Hoi4Panel {
     return `<section class="tm-hoi-selected">
       <label>${panel ? '搜索面板' : field ? '查字段' : '查州、省、国家或人物'} <input type="search" data-hv-setting="query" value="${esc(this.query)}"></label>
       ${button('search', '搜索')}${this.results.length ? `<ul class="tm-hoi-list">${this.results.filter((row) => !('fieldId' in row) || labelField(row.fieldId, { ...this.names, fields: new Map([[row.fieldId, row]]) }, '').known).map((row) => 'groupId' in row ?
-        `<li>${button('search-use', panelTitle(row) ?? '游戏面板', row.groupId, (this.draftAuto ?? this.prefs.auto).panels?.some((item) => item.id === row.groupId))}</li>` :
+        (panelTitle(row) ? `<li>${button('search-use', panelTitle(row)!, row.groupId, (this.draftAuto ?? this.prefs.auto).panels?.some((item) => item.id === row.groupId))}</li>` : '') :
         'fieldId' in row ?
         `<li>${button('search-use', labelField(row.fieldId, this.names, row.originalKey).name, row.fieldId)}</li>` :
         `<li>${button('search-use', `${row.name} · ${subjectKinds[row.kind] ?? row.kind} ${row.gameId}`, row.subjectId)}</li>`).join('')}</ul>` : ''}
@@ -2516,7 +2530,12 @@ export class Hoi4Panel {
     const id = source ? JSON.stringify([source.gameGroup, source.tier, row.recordId]) : row.recordId
     const reading = isReading(row)
     const title = reading ? readingTitle(row, this.names) : titleOf(row, this.names)
-    const value = reading ? readingValue(row, this.names) : ''
+    const report = reading ? authorReadingEntries(row, this.names) : undefined
+    const reportDetails = report && (report.length > 1 || report.some(entry => entry.notes.length || entry.text.includes('\n')))
+    const value = reading && !reportDetails ? readingValue(row, this.names) : ''
+    const panelRow = reading && row.presentation?.panelRow
+    // 读不懂的行整行不显示，不写占位说明。
+    if (panelRow ? !value : !title || (reading && (report ? !report.length : !value))) return ''
     const selectedRule = source ? { ...source, recordId: row.recordId, field: reading ? row.fieldId : row.payload.fieldId,
       sequence: reading ? undefined : row.seq } : undefined
     const previous = this.selected(row)
@@ -2525,17 +2544,21 @@ export class Hoi4Panel {
       ? checkboxState(decisions, selectedRule) === 'all' : previous
     this.records.set(id, { row, rule: source })
     const open = this.detail?.id === id
-    const panelRow = reading && row.presentation?.panelRow
     return `<li class="tm-hoi-row">
       <div class="tm-hoi-row-line">
         <input type="checkbox" data-hv-setting="pick" data-id="${esc(id)}" aria-label="勾选 ${esc(title)}"
           ${checked(selected)}${this.host.context().chatMetadata ? '' : ' disabled'}>
         ${panelRow ? `<span class="tm-hoi-text">${esc(value)}</span>` : `<button type="button" class="tm-hoi-row-title" data-hv-action="detail" data-id="${esc(id)}"
           aria-expanded="${open}"${open ? ' aria-controls="tm-hoi-record-detail"' : ''}>${esc(title)}</button>`}
-        ${reading && !panelRow ? `<span class="tm-hoi-value">${esc(value)}</span>` : ''}
+        ${reading && !panelRow && !reportDetails ? `<span class="tm-hoi-value">${esc(value)}</span>` : ''}
       </div>
-      ${reading ? '' : `<small class="tm-hoi-row-note">${esc([kinds[row.kind] ?? '游戏记录', row.gameTime ?? '游戏时间未知',
-        row.category === 'log' ? '实机日志' : '存档比较', ...(row.payload.hidden ? ['隐藏事件'] : [])].join(' · '))}</small>`}
+      ${reportDetails ? `<ul class="tm-hoi-list tm-hoi-nested">${report.map(({ text, notes }) => `<li>
+        <div class="tm-hoi-text">${esc(text)}</div>
+        ${notes.length ? `<details><summary>说明</summary>${notes.map(note => `<p class="tm-hoi-text">${esc(note)}</p>`).join('')}</details>` : ''}
+      </li>`).join('')}</ul>` : ''}
+      ${reading ? '' : `<small class="tm-hoi-row-note">${esc([kinds[row.kind], row.gameTime,
+        row.category === 'log' && row.source !== 'save_record' ? '实机日志' : '存档比较', ...(row.payload.hidden ? ['隐藏事件'] : [])]
+        .filter(Boolean).join(' · '))}</small>`}
       ${hints.length ? `<details class="tm-hoi-nested" data-hv-hint="${esc('hint:' + id)}"${this.expanded.has('hint:' + id) ? ' open' : ''}><summary>这行的提示</summary>
         <ul class="tm-hoi-list">${hints.map((hint) => this.itemHtml(hint, hintRule)).join('')}</ul></details>` : ''}
       ${open ? this.detailHtml() : ''}
@@ -2651,10 +2674,10 @@ export class Hoi4Panel {
             String(this.selectedPullRevision ?? ''))).join('')}</select></label>` : ''}
         ${this.windows.length ? `<label>游戏时间窗口 <select data-hv-setting="window">${this.windows.map((item) =>
           option(item.windowId, item.startGameTime + ' 至 ' + item.endGameTime + ' · ' + (windowLabels[item.coverage.status] ?? item.coverage.status) +
-            (item.history === 'recomputed' ? ' · 从原存档现算，较慢' : item.history === 'unavailable' ? ' · 原存档缺失，无法比较' : ''), this.selectedWindow?.windowId ?? '')).join('')}</select></label>` : ''}
+            (item.history === 'recomputed' ? ' · 从原存档现算，较慢' : item.history === 'unavailable' ? ' · 没有原存档，不比较' : ''), this.selectedWindow?.windowId ?? '')).join('')}</select></label>` : ''}
         ${this.windowCursor ? button('older-windows', '查看更早窗口', '', this.pending) : ''}
         <small>${esc(compare ? `实际比较 ${compare.fromTime ?? '存档 ' + compare.fromRevision} → ${compare.toTime ?? '存档 ' + compare.toRevision}`
-          : this.selectedWindow?.coverage.status === 'no_new_sample' ? '这个窗口没有新采样。' : '当前还没有两个可比的采样端点。')}</small>` : directory ? '' : this.retentionInput()}</div>`
+          : this.selectedWindow?.coverage.status === 'no_new_sample' ? '这个窗口没有新采样。' : '还没有两次存档可比较，下次拉取后出现。')}</small>` : directory ? '' : this.retentionInput()}</div>`
   }
 
   private retentionInput(id = ''): string {
@@ -2665,27 +2688,22 @@ export class Hoi4Panel {
   private panelDirectory(target: Subject): string {
     const search = this.groupFilter || undefined
     const rule = this.semanticRule(target, undefined, { panelList: true, panelSearch: search, dataSource: 'panel' })
-    const raw = this.groups.filter((group) => group.readings?.saveSection)
-    const panels = this.groups.filter((group) => !group.readings?.saveSection)
-    const panelRows = (groups: SemanticGroup[]) => groups.map((group) => {
-      const label = panelTitle(group) ?? '游戏面板'
-      const locator = group.panelTitle === null && group.elementName ? `<small class="tm-hoi-row-note">游戏文件中的窗口 ${esc(group.elementName)}</small>` : ''
+    // 面板列表只有作者报告的面板，名称就是作者给的栏目名。
+    const panels = this.groups.filter((group) => panelTitle(group))
+    const rows = panels.map((group) => {
+      const label = panelTitle(group)!
       return `<li class="tm-hoi-row"><div class="tm-hoi-row-line">
         ${this.semanticCheck('panel:' + group.groupId, this.semanticRule(target, group), '勾选 ' + label)}
         <button type="button" class="tm-hoi-row-title tm-hoi-navigate" data-hv-action="semantic-group" data-id="${esc(group.groupId)}">${esc(label)}</button>
-        ${group.availability?.listing === 'unconfirmed' ? '<small>游戏适用范围待核实</small>' : ''}
-        </div>${locator}</li>`
+        </div></li>`
     }).join('')
-    const rawRule = this.semanticRule(target, undefined, { panelList: true, panelSearch: search, dataSource: 'save' })
-    return `<div class="tm-hoi-search"><input type="search" data-hv-setting="group-search" aria-label="按游戏面板名查找"
-      placeholder="按游戏面板名查找" value="${esc(this.groupSearch)}">${button('group-search', '搜索', '', this.pending)}</div>
-      ${raw.length ? `<details class="tm-hoi-fold-section"${search || !panels.length ? ' open' : ''}><summary>存档原始栏目</summary>
-        ${this.selectAll('save-sections', rawRule, '全选存档原始栏目')}<ul class="tm-hoi-list">${panelRows(raw)}</ul></details>` : ''}
+    const empty = !target.subjectId.startsWith('country:') ? '作者报告按国家整理，请从国家列表打开。'
+      : search ? '没有名称相符的面板。' : '这个国家暂时没有作者报告，下次拉取存档后再看。'
+    return `<div class="tm-hoi-search"><input type="search" data-hv-setting="group-search" aria-label="按面板名查找"
+      placeholder="按面板名查找" value="${esc(this.groupSearch)}">${button('group-search', '搜索', '', this.pending)}</div>
       ${panels.length ? this.selectAll('panels', rule, '全选当前面板列表') : ''}
-      <ul class="tm-hoi-list">${panelRows(panels.filter(group => group.panelTitle !== null))}</ul>
-      ${panels.some(group => group.panelTitle === null) ? `<details class="tm-hoi-fold-section"${search ? ' open' : ''}>
-        <summary>有数据、标题待核实的游戏窗口</summary><ul class="tm-hoi-list">${panelRows(panels.filter(group => group.panelTitle === null))}</ul></details>` : ''}
-      ${!this.groups.length && !this.pending ? '<p class="tm-hoi-empty">当前范围没有找到适用的游戏面板。</p>' : ''}`
+      <ul class="tm-hoi-list">${rows}</ul>
+      ${!panels.length && !this.pending ? `<p class="tm-hoi-empty">${esc(empty)}</p>` : ''}`
   }
 
   private childOpen(group: SemanticGroup, rootId?: string): boolean {
@@ -2696,8 +2714,7 @@ export class Hoi4Panel {
   private panelBlock(group: SemanticGroup, target: Subject, root = false): string {
     const id = group.groupId
     const block = this.blocks.get(id)
-    if (!block) return this.pending ? '' : `<p class="tm-hoi-empty">当前还没有读取到此面板。</p>
-      ${root ? button('retry-panel', '重试读取面板') : ''}`
+    if (!block) return this.pending || !root ? '' : button('retry-panel', '重新读取')
     const main = this.semanticRule(target, group, { direct: true })
     const advanced = this.semanticRule(target, group, { tier: 'extended', direct: true })
     const hints = new Map<string, Item[]>()
@@ -2712,15 +2729,12 @@ export class Hoi4Panel {
     })
     const advancedId = 'extended:' + id
     const advancedOpen = this.expanded.has(advancedId)
-    const pendingRows = (block.main.pendingPanelRows ?? 0) + (block.extended.pendingPanelRows ?? 0)
-    const unavailableRows = (block.main.unavailablePanelRows ?? 0) + (block.extended.unavailablePanelRows ?? 0)
+    const mainRows = block.main.entries.map((row) => this.itemHtml(row, main,
+      bindingIds(row).flatMap((id) => hints.get(id) ?? []), advanced)).join('')
+    const empty = !mainRows.trim() && !block.children.length && !extra.length
     return `${this.tab === 'broadcast' ? this.retentionInput(id) : ''}
-      ${block.main.missingEndpoint ? '<p class="tm-hoi-empty">有一端没有取得这份面板报告，无法比较。</p>' : ''}
-      ${pendingRows ? `<p class="tm-hoi-row-note">${pendingRows} 行动态文字在后台核对。${root ? button('retry-panel', '刷新面板') : ''}</p>` : ''}
-      ${unavailableRows ? `<p class="tm-hoi-row-note">${unavailableRows} 行缺少可按面板格式比较的内容。存档能算出的字段变化仍会列出。</p>` : ''}
-      ${root && block.main.entries.length ? '<h4 class="tm-hoi-section-title">总览</h4>' : ''}
-      <ul class="tm-hoi-list">${block.main.entries.map((row) => this.itemHtml(row, main,
-        bindingIds(row).flatMap((id) => hints.get(id) ?? []), advanced)).join('')}</ul>
+      ${root && mainRows.trim() && block.children.length ? '<h4 class="tm-hoi-section-title">总览</h4>' : ''}
+      <ul class="tm-hoi-list">${mainRows}</ul>
       ${main?.saveSection && this.tab === 'data' && (block.main.previousPages?.length || block.main.next) ? `<div class="tm-hoi-line">
         ${button('save-section-prev', '上一页', '', this.pending || !block.main.previousPages?.length)}
         ${button('save-section-next', '下一页', '', this.pending || !block.main.next)}</div>` : ''}
@@ -2740,8 +2754,8 @@ export class Hoi4Panel {
         ${this.semanticCheck(advancedId, advanced, '勾选扩展数据')}
         ${this.fold('extension-toggle', id, '扩展数据', advancedOpen)}
         </div>${advancedOpen ? `<div class="tm-hoi-nested"><ul class="tm-hoi-list">${extra.map((row) => this.itemHtml(row, advanced)).join('')}</ul></div>` : ''}</section>` : ''}
-      ${!block.main.entries.length && !block.children.length && !block.extended.entries.length && !pendingRows && !unavailableRows && !block.main.missingEndpoint
-        ? '<p class="tm-hoi-empty">当前时间范围没有可读资料。</p>' : ''}`
+      ${empty ? `<p class="tm-hoi-empty">${block.main.missingEndpoint ? '这两份存档里有一份没有这个国家的作者报告，这段时间不比较。'
+        : this.tab === 'broadcast' ? '这段时间没有变化。' : '这个面板暂时没有内容。'}</p>` : ''}`
   }
 
   private semanticHtml(): string {
@@ -2759,7 +2773,7 @@ export class Hoi4Panel {
         ${button('object-back', this.partition === 'country' ? '国家列表' : '区域列表')}
         <span aria-hidden="true">›</span>
         ${active && !logs ? button('panel-catalogue', subjectTitle(target)) : `<strong>${esc(subjectTitle(target))}</strong>`}
-        ${active && !logs ? `<span aria-hidden="true">›</span><strong>${esc(panelTitle(active) ?? '游戏面板')}</strong>` : ''}${this.starHtml(target)}
+        ${active && !logs ? `<span aria-hidden="true">›</span><strong>${esc(panelTitle(active) ?? '')}</strong>` : ''}${this.starHtml(target)}
       </nav>
       ${this.broadcastControls()}
       ${logs ? `${this.list.entries.length ? this.selectAll('events', activeRule, '全选当前事件列表') : ''}
