@@ -15,9 +15,41 @@ const { polylineCumulative, polylineSlice, projectOnPolyline } = await import('.
 const { roadsNearPoint, buildRoadIndex } = await import('../src/layer-roads.ts')
 const { buildLayerContext } = await import('../src/layer-context.ts')
 const { LAYER_STATE_KEY, loadLayerState } = await import('../src/layer-types.ts')
+const { LayerMapUI } = await import('../src/layer-map.ts')
 
 const street = (id, points, name = id, type = 'Main') => ({ id, name, type, points })
 const kinds = (pieces) => pieces.map((p) => (p.kind === 'road' ? `road:${p.street}` : 'straight'))
+
+test('the position switch preserves older chats and supports free drag and Alt on an existing route', () => {
+  const state = loadLayerState({ chatMetadata: { [LAYER_STATE_KEY]: { version: 1, userPosition: { x: 0.1, y: 0.5 } } } })
+  const off = loadLayerState({ chatMetadata: { [LAYER_STATE_KEY]: { ...state, snapPositionToItinerary: false } } })
+  assert.equal(state.snapPositionToItinerary, true)
+  assert.equal(off.snapPositionToItinerary, false)
+  const points = [{ x: 0.1, y: 0.5 }, { x: 0.9, y: 0.5 }]
+  const cumulative = polylineCumulative(points)
+  const panel = Object.assign(Object.create(LayerMapUI.prototype), {
+    state, itinerary: { stops: points }, itineraryEdit: false,
+    viewportEl: { clientWidth: 100, clientHeight: 100, getBoundingClientRect: () => ({ left: 0, top: 0 }) },
+    userStampEl: { classList: { add() {}, remove() {}, toggle() {} }, setPointerCapture() {}, hasPointerCapture: () => false },
+    unproject: (x, y) => [x / 100, y / 100], itineraryYScale: () => 1,
+    itineraryLegs: () => [{ points, cumulative, length: cumulative.at(-1) }], updateUserStamp() {}, requestDraw() {},
+    refreshContext() {}, persist() {}, nearestMarkerAt() {},
+  })
+  const event = (x, y, extra) => ({ clientX: x, clientY: y, pointerId: 1, preventDefault() {}, stopPropagation() {}, ...extra })
+  const start = event(10, 50)
+  panel.onUserStampDown(start)
+  panel.onUserStampMove(event(45, 65))
+  assert.equal(panel.state.userPosition.y, 0.5)
+  panel.onUserStampMove(event(45, 65, { altKey: true }))
+  assert.ok(Math.abs(panel.state.userPosition.y - 0.65) < 1e-9)
+  panel.onUserStampUp(event(45, 65, { type: 'pointercancel' }))
+  assert.deepEqual(panel.state.userPosition, { x: 0.1, y: 0.5 })
+  panel.state = off
+  panel.onUserStampDown(start)
+  panel.onUserStampMove(event(45, 65))
+  panel.onUserStampUp(event(45, 65, { type: 'pointerup' }))
+  assert.ok(Math.abs(panel.state.userPosition.y - 0.65) < 1e-9)
+})
 
 test('route walks to the road, follows it through a junction and walks off', () => {
   // A: west-east road; B: north from A's end (shared vertex).

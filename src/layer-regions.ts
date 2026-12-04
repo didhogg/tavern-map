@@ -128,7 +128,7 @@ function ringSide(x: number, y: number, ring: BoundedRing): Side {
 }
 
 /** Split a route segment wherever it meets an area edge, then examine the spans between edges. */
-function* segmentSides(a: Pt, b: Pt, rings: BoundedRing[]): Generator<Side> {
+function* segmentSpans(a: Pt, b: Pt, rings: BoundedRing[]): Generator<{ side: Side; midpoint: Pt }> {
   const dx = b.x - a.x
   const dy = b.y - a.y
   const lengthSquared = dx * dx + dy * dy
@@ -167,26 +167,27 @@ function* segmentSides(a: Pt, b: Pt, rings: BoundedRing[]): Generator<Side> {
     const to = cuts[index]
     if ((to - from) ** 2 * lengthSquared <= BOUNDARY_EPSILON ** 2) continue
     const middle = (from + to) / 2
+    const midpoint = { x: a.x + middle * dx, y: a.y + middle * dy }
     let side: Side = 'outside'
     for (const ring of candidates) {
-      const location = ringSide(a.x + middle * dx, a.y + middle * dy, ring)
+      const location = ringSide(midpoint.x, midpoint.y, ring)
       if (location === 'inside') {
         side = location
         break
       }
       if (location === 'boundary') side = location
     }
-    yield side
+    yield { side, midpoint }
   }
 }
 
-function parentsOf(regions: LayerRegion[], shapes: Map<LayerRegion, BoundedRing[]>): Set<LayerRegion> {
+function regionParents(regions: LayerRegion[], shapes: Map<LayerRegion, BoundedRing[]>): Map<LayerRegion, LayerRegion> {
   const byId = new Map(regions.map((region) => [region.id, region]))
-  const parents = new Set<LayerRegion>()
+  const parents = new Map<LayerRegion, LayerRegion>()
   for (const [child, rings] of shapes) {
     const declared = declaredParent(child, byId)
     if (declared) {
-      parents.add(declared)
+      parents.set(child, declared)
       continue
     }
     // Maps without parent IDs can still contain nested areas. Require containment
@@ -202,34 +203,38 @@ function parentsOf(regions: LayerRegion[], shapes: Map<LayerRegion, BoundedRing[
         outer.area > inner.area && boundsCover(outer.bounds, inner.bounds) &&
         inner.points.every(([x, y], index) => {
           const [prevX, prevY] = inner.points[index - 1] ?? inner.points[inner.points.length - 1]
-          return [...segmentSides({ x: prevX, y: prevY }, { x, y }, [outer])]
-            .every((side) => side !== 'outside')
+          return [...segmentSpans({ x: prevX, y: prevY }, { x, y }, [outer])]
+            .every(({ side }) => side !== 'outside')
         }),
       ))) {
         parent = candidate
         bestArea = area
       }
     }
-    if (parent) parents.add(parent)
+    if (parent) parents.set(child, parent)
   }
   return parents
 }
 
-/** Leaves use the POI range. Parents only appear on legs that enter or leave their interior. */
-export function itineraryRegions(regions: LayerRegion[], legs: Pt[][], radius: number, yScale = 1): LayerRegion[][] {
-  const shapes = new Map(regions.map((region) => [region, region.polygons.map((points) => {
+function regionShapes(regions: LayerRegion[]): Map<LayerRegion, BoundedRing[]> {
+  return new Map(regions.map((region) => [region, region.polygons.filter(ring => ring.length >= 3).map((points) => {
     const bounds = ringBounds(points)
     const area = (bounds.maxX - bounds.minX) * (bounds.maxY - bounds.minY)
     return { points, bounds, area }
   })] as const))
-  const parents = parentsOf(regions, shapes)
+}
+
+/** Leaves use the POI range. Parents only appear on legs that enter or leave their interior. */
+export function itineraryRegions(regions: LayerRegion[], legs: Pt[][], radius: number, yScale = 1): LayerRegion[][] {
+  const { shapes, parents } = neighborhoodIndex(regions)
+  const enclosing = new Set(parents.values())
   const crossings = legs.map(() => new Set<LayerRegion>())
-  for (const parent of parents) {
+  for (const parent of enclosing) {
     const rings = shapes.get(parent) ?? []
     let previous: Side | undefined
     for (const [legIndex, points] of legs.entries()) {
       for (let index = 1; index < points.length; index += 1) {
-        for (const side of segmentSides(points[index - 1], points[index], rings)) {
+        for (const { side } of segmentSpans(points[index - 1], points[index], rings)) {
           if (side === 'boundary') continue
           if (previous && previous !== side) crossings[legIndex].add(parent)
           previous = side
@@ -237,11 +242,83 @@ export function itineraryRegions(regions: LayerRegion[], legs: Pt[][], radius: n
       }
     }
   }
-  const leaves = regions.filter((region) => !parents.has(region))
+  const leaves = regions.filter((region) => !enclosing.has(region))
   return legs.map((points, legIndex) => {
     const nearby = new Set(regionsNearPolyline(leaves, points, radius, yScale))
     return regions.filter((region) => crossings[legIndex].has(region) || nearby.has(region))
   })
+}
+
+type RegionIndex = {
+  shapes: Map<LayerRegion, BoundedRing[]>
+  parents: Map<LayerRegion, LayerRegion>
+  borders: Map<LayerRegion, LayerRegion[]>
+}
+const neighborhoodIndexes = new WeakMap<LayerRegion[], RegionIndex>()
+
+function neighborhoodIndex(regions: LayerRegion[]): RegionIndex {
+  const cached = neighborhoodIndexes.get(regions)
+  if (cached) return cached
+  const shapes = regionShapes(regions)
+  const index = { shapes, parents: regionParents(regions, shapes), borders: new Map<LayerRegion, LayerRegion[]>() }
+  neighborhoodIndexes.set(regions, index)
+  return index
+}
+
+function enclosingChain(region: LayerRegion, parents: RegionIndex['parents']): LayerRegion[] {
+  const chain = new Set<LayerRegion>()
+  for (let current: LayerRegion | undefined = region; current && !chain.has(current); current = parents.get(current)) {
+    chain.add(current)
+  }
+  return [...chain]
+}
+
+function bordersMeet(inner: BoundedRing[], outer: BoundedRing[]): boolean {
+  const inside = (rings: BoundedRing[], x: number, y: number): boolean =>
+    rings.some(ring => ringSide(x, y, ring) === 'inside')
+  return inner.some(({ points, bounds }) => {
+    const candidates = outer.filter(ring => bounds.minX <= ring.bounds.maxX && bounds.maxX >= ring.bounds.minX &&
+      bounds.minY <= ring.bounds.maxY && bounds.maxY >= ring.bounds.minY)
+    if (!candidates.length) return false
+    return points.some(([x, y], i) => {
+      const [px, py] = points[i - 1] ?? points[points.length - 1]
+      const length = Math.hypot(x - px, y - py)
+      if (length <= BOUNDARY_EPSILON) return false
+      const offset = (BOUNDARY_EPSILON * 32) / length
+      const dx = (py - y) * offset
+      const dy = (x - px) * offset
+      for (const { side, midpoint } of segmentSpans({ x: px, y: py }, { x, y }, candidates)) {
+        if (side !== 'boundary') continue
+        const a = inside(inner, midpoint.x + dx, midpoint.y + dy)
+        const b = inside(inner, midpoint.x - dx, midpoint.y - dy)
+        const c = inside(outer, midpoint.x + dx, midpoint.y + dy)
+        const d = inside(outer, midpoint.x - dx, midpoint.y - dy)
+        if (a !== b && c !== d && a !== c) return true
+      }
+      return false
+    })
+  })
+}
+
+export function regionNeighborhood(regions: LayerRegion[], point: Pt, radius: number, yScale = 1, fallback?: LayerRegion) {
+  const { shapes, parents, borders } = neighborhoodIndex(regions)
+  const current = regionsAtPoint(regions, point.x, point.y)[0]?.region ?? fallback
+  const chain = current ? enclosingChain(current, parents) : []
+  const seen = new Set(chain)
+  const adjacent = chain.map(area => {
+    if (!borders.has(area)) {
+      const depth = enclosingChain(area, parents).length
+      const outer = shapes.get(area) ?? []
+      const peers = regions.filter(region => region !== area && enclosingChain(region, parents).length === depth &&
+        bordersMeet(shapes.get(region) ?? [], outer))
+      borders.set(area, peers)
+    }
+    const neighbors = (borders.get(area) ?? []).filter(region => !seen.has(region))
+    for (const region of neighbors) seen.add(region)
+    return { area, neighbors }
+  })
+  const nearby = regionsNearPolyline(regions, [point], radius, yScale).filter(region => !seen.has(region))
+  return { chain, adjacent, nearby }
 }
 
 /**

@@ -503,6 +503,8 @@ export type LayerChatState = {
   viewsByPackage?: Record<string, LayerView>
   /** Completed routes, one per map package, scoped to this chat. */
   itinerariesByPackage?: Record<string, LayerItinerary>
+  /** Retain the original drag behavior for chats saved before the switch existed. */
+  snapPositionToItinerary?: boolean
   view?: LayerView
   selectedMarkerId?: string
   currentMarkerId?: string
@@ -533,6 +535,7 @@ export const LAYER_STATE_KEY = 'tavern-map-layer'
 
 export const DEFAULT_LAYER_STATE: LayerChatState = {
   version: 1,
+  snapPositionToItinerary: true,
   showLabels: true,
   showRegions: true,
   notes: {},
@@ -614,6 +617,7 @@ export function loadLayerState(ctx: StContext): LayerChatState {
     ...value,
     version: 1,
     packageId: typeof value.packageId === 'string' ? value.packageId : undefined,
+    snapPositionToItinerary: value.snapPositionToItinerary !== false,
     positionsByPackage:
       value.positionsByPackage && typeof value.positionsByPackage === 'object'
         ? Object.fromEntries(

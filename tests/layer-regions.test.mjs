@@ -9,7 +9,7 @@ register(
         ' if (s.startsWith(".") && !/\\.[a-z]+$/.test(s)) return next(s + ".ts", c); throw error } }',
     ),
 )
-const { itineraryRegions, regionChain, regionsAtPoint, regionsNearPolyline } = await import('../src/layer-regions.ts')
+const { itineraryRegions, regionChain, regionNeighborhood, regionsAtPoint, regionsNearPolyline } = await import('../src/layer-regions.ts')
 const { buildLayerContext } = await import('../src/layer-context.ts')
 const { LAYER_STATE_KEY, loadLayerState } = await import('../src/layer-types.ts')
 
@@ -47,6 +47,29 @@ test('a parent cycle stops instead of looping', () => {
   const a = box('a', 'A', 0, 0, 1, 1, 'b')
   const b = box('b', 'B', 0, 0, 1, 1, 'a')
   assert.deepEqual(regionChain([a, b], a, 0.5, 0.5).map((r) => r.id), ['a', 'b'])
+})
+
+test('the position lists neighbors at each area level and keeps radius-only areas separate', () => {
+  const district = box('district', '地区', 0, 0, 0.5, 1)
+  const nextDistrict = box('next district', '邻地区', 0.5, 0, 1, 1)
+  const current = box('current', '小镇', 0.2, 0.2, 0.35, 0.4, district.id)
+  const adjacent = box('adjacent', '邻镇', 0.35, 0.2, 0.48, 0.4)
+  const corner = box('corner', '只碰角的镇', 0.35, 0.4, 0.45, 0.48)
+  const overlay = box('overlay', '边缘重叠的镇', 0.3, 0.2, 0.4, 0.35, district.id)
+  const inputs = [district, nextDistrict, current, adjacent, corner, overlay]
+  const result = regionNeighborhood(inputs, { x: 0.28, y: 0.33 }, 0.13)
+  assert.deepEqual(result.chain, [current, district])
+  assert.deepEqual(result.adjacent, [{ area: current, neighbors: [adjacent] }, { area: district, neighbors: [nextDistrict] }])
+  assert.deepEqual(result.nearby, [corner, overlay])
+  assert.deepEqual(regionNeighborhood(inputs, { x: 0.85, y: 0.5 }, 0).adjacent,
+    [{ area: nextDistrict, neighbors: [district] }])
+})
+
+test('an unassigned point still lists areas inside its radius', () => {
+  const area = box('area', '区域', 0.5, 0.5, 0.7, 0.7)
+  const result = regionNeighborhood([area], { x: 0.4, y: 0.6 }, 0.11)
+  assert.deepEqual(result.adjacent, [])
+  assert.deepEqual(result.nearby, [area])
 })
 
 test('itinerary range finds crossed and nearby polygons along the actual bent route', () => {

@@ -1,7 +1,7 @@
 import { addProtocol, Map as MapLibreMap } from 'maplibre-gl'
 import { renderCategoryList } from './category-list'
 import { buildLayerContext } from './layer-context'
-import { itineraryRegions, pointInRing, regionChain, regionsAtPoint } from './layer-regions'
+import { itineraryRegions, pointInRing, regionChain, regionNeighborhood, regionsAtPoint } from './layer-regions'
 import {
   pointAlong,
   pointDistance,
@@ -558,6 +558,7 @@ const PANEL_HTML = `
         <section class="tml-context-section">
           <div class="tml-context-label">我的位置</div>
           <div id="tml-context-position" class="tml-context-position"></div>
+          <label class="tml-context-check"><input type="checkbox" role="switch" data-position-route-snap> 自动吸附行程路径</label>
           <div class="tml-context-coords">
             X <input id="tml-context-x" type="number" min="0" max="100" step="0.1" aria-label="我的位置 X 百分比">%
             Y <input id="tml-context-y" type="number" min="0" max="100" step="0.1" aria-label="我的位置 Y 百分比">%
@@ -652,10 +653,13 @@ export class LayerMapUI {
   private gridPanelOpen = false
   private gridSaveTimer: number | undefined
   private userDrag: {
+    pointerId: number
     startX: number
     startY: number
     originX: number
     originY: number
+    originPlaceId?: string
+    moved: boolean
     snapRoute: boolean
   } | null = null
   private userStampEl!: HTMLButtonElement
@@ -814,6 +818,8 @@ export class LayerMapUI {
   private distanceAmountEl!: HTMLInputElement
   private distanceLabelEl!: HTMLInputElement
   private nearbyEl!: HTMLElement
+  private nearbyRegionsOpen = true
+  private readonly nearbyRegionIds = new Set<string>()
   private placeBarEl!: HTMLElement
   private placeTextEl!: HTMLElement
   private routeStopsEl!: HTMLElement
@@ -1252,6 +1258,8 @@ export class LayerMapUI {
 
   private bind(): void {
     this.panelEl.addEventListener('click', (event) => this.onPanelClick(event))
+    this.positionContentEl.addEventListener('change', this.onPositionRouteSnap)
+    this.contextModalEl.addEventListener('change', this.onPositionRouteSnap)
     this.routeShelfEl.addEventListener('click', (event) => this.onRouteShelfClick(event))
     this.canvasEl.addEventListener('pointerdown', (event) => this.onPointerDown(event))
     this.canvasEl.addEventListener('pointermove', (event) => this.onPointerMove(event))
@@ -1522,6 +1530,8 @@ export class LayerMapUI {
 
   private renderContextPosition(): void {
     if (!this.contextPositionEl) return
+    const snap = this.contextModalEl.querySelector<HTMLInputElement>('[data-position-route-snap]')
+    if (snap) snap.checked = this.state.snapPositionToItinerary !== false
     const user = this.state.userPosition
     if (!user) {
       this.contextPositionEl.textContent = '未设置；不会输出“我的位置”。'
@@ -2686,6 +2696,7 @@ export class LayerMapUI {
     pkg.regions.forEach((region, index) => {
       const selected = region.id === this.state.selectedRegionId
       const current = region.id === this.state.currentRegionId
+      const nearby = this.nearbyRegionsOpen && this.nearbyRegionIds.has(region.id)
       const color = this.categoryColor(`region-${index}`)
       context.save()
       context.beginPath()
@@ -2698,11 +2709,11 @@ export class LayerMapUI {
         context.closePath()
       }
       context.fillStyle = color
-      context.globalAlpha = selected ? 0.23 : current ? 0.16 : 0.09
+      context.globalAlpha = selected ? 0.23 : current || nearby ? 0.16 : 0.09
       context.fill('evenodd')
       context.globalAlpha = selected ? 0.95 : 0.55
-      context.strokeStyle = selected || current ? color : 'rgba(255,255,255,0.35)'
-      context.lineWidth = selected ? 2.5 : 1
+      context.strokeStyle = selected || current ? color : nearby ? '#f3c87f' : 'rgba(255,255,255,0.35)'
+      context.lineWidth = selected ? 2.5 : nearby ? 1.6 : 1
       context.stroke()
       context.restore()
     })
@@ -7469,6 +7480,15 @@ export class LayerMapUI {
       : '未设置'
     head.append(flag, title, value)
     content.append(head)
+    const routeSnap = document.createElement('label')
+    routeSnap.className = 'tml-context-check'
+    const snap = document.createElement('input')
+    snap.type = 'checkbox'
+    snap.setAttribute('role', 'switch')
+    snap.setAttribute('data-position-route-snap', '')
+    snap.checked = this.state.snapPositionToItinerary !== false
+    routeSnap.append(snap, ' 自动吸附行程路径')
+    content.append(routeSnap)
     if (user) {
       const area = this.regionChain(this.regionForPoint(user.x, user.y), user.x, user.y)
         .map((item) => item.name)
@@ -7543,11 +7563,9 @@ export class LayerMapUI {
     const context = this.state.context
     const places = context?.nearby ?? []
     const roads = context?.nearbyRoads ?? []
-    if (places.length === 0 && roads.length === 0) {
-      this.nearbyEl.hidden = true
-      return
-    }
-    this.nearbyEl.hidden = false
+    this.renderNearbyRegions()
+    this.nearbyEl.hidden = !this.nearbyEl.childElementCount && places.length === 0 && roads.length === 0
+    if (places.length === 0 && roads.length === 0) return
     const head = document.createElement('div')
     head.className = 'tml-nearby-head'
     const title = document.createElement('strong')
@@ -7608,6 +7626,61 @@ export class LayerMapUI {
       list.append(button)
     }
     this.nearbyEl.append(list)
+  }
+
+  private renderNearbyRegions(): void {
+    this.nearbyRegionIds.clear()
+    const user = this.state.userPosition
+    const regions = this.pkg?.regions
+    if (!user || !regions?.length) return
+    const marker = this.markerById(this.state.atPlaceId)
+    const { adjacent, nearby } = regionNeighborhood(regions, user, this.nearbyRadiusMapUnits(), this.itineraryYScale(),
+      marker ? this.regionForMarker(marker) : undefined)
+    const groups = [...adjacent.map(({ area, neighbors }) => ({ label: `${area.name}的相邻区域`, rows: neighbors })),
+      { label: '半径圈内其他区域', rows: nearby }]
+    const details = document.createElement('details')
+    details.open = this.nearbyRegionsOpen
+    details.addEventListener('toggle', () => {
+      if (!details.isConnected) return
+      this.nearbyRegionsOpen = details.open
+      this.requestDraw()
+    })
+    const title = document.createElement('summary')
+    title.className = 'tml-nearby-region-toggle'
+    title.textContent = '周围区域'
+    details.append(title)
+    for (const { label, rows } of groups) {
+      if (!rows.length) continue
+      const list = document.createElement('div')
+      list.className = 'tml-nearby-list'
+      const caption = document.createElement('div')
+      caption.className = 'tml-nearby-meta'
+      caption.textContent = label
+      list.append(caption)
+      for (const region of rows) {
+        this.nearbyRegionIds.add(region.id)
+        const row = document.createElement('button')
+        row.type = 'button'
+        row.className = 'tml-nearby-row'
+        const name = document.createElement('span')
+        name.className = 'tml-nearby-name'
+        name.textContent = region.name
+        row.append(name)
+        row.addEventListener('click', () => {
+          this.selectRegion(region)
+          this.detailEl.scrollIntoView({ block: 'nearest' })
+        })
+        list.append(row)
+      }
+      details.append(list)
+    }
+    if (!this.nearbyRegionIds.size) {
+      const empty = document.createElement('div')
+      empty.className = 'tml-nearby-meta'
+      empty.textContent = '这里没有相邻或半径圈内的区域。'
+      details.append(empty)
+    }
+    this.nearbyEl.append(details)
   }
 
   private showPlaceBar(text: string): void {
@@ -8046,8 +8119,7 @@ export class LayerMapUI {
       this.userStampEl.hidden = true
       return
     }
-    this.userStampEl.title =
-      this.itinerary && !this.itineraryEdit ? '沿行程路线拖动我' : '拖动我'
+    this.userStampEl.title = this.positionSnapRoute() ? '沿行程路线拖动我，按 Alt 可自由移动' : '拖动我'
     const width = this.viewportEl.clientWidth || 1
     const height = this.viewportEl.clientHeight || 1
     const [x, y] = this.project(user.x, user.y, width, height)
@@ -8080,70 +8152,96 @@ export class LayerMapUI {
     context.restore()
   }
 
-  private onUserStampDown = (event: PointerEvent): void => {
+  private onUserStampDown(event: PointerEvent): void {
     const user = this.state.userPosition
-    if (!user) return
+    if (!user || this.userDrag) return
     event.preventDefault()
     event.stopPropagation()
     this.userDrag = {
+      pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
       originX: user.x,
       originY: user.y,
-      snapRoute: Boolean(this.itinerary && !this.itineraryEdit),
+      originPlaceId: this.state.atPlaceId,
+      moved: false,
+      snapRoute: !event.altKey && Boolean(this.positionSnapRoute()),
     }
     this.userStampEl.classList.add('dragging')
     this.userStampEl.classList.toggle('is-route-snap', this.userDrag.snapRoute)
     this.userStampEl.setPointerCapture(event.pointerId)
   }
 
-  private onUserStampMove = (event: PointerEvent): void => {
-    if (!this.userDrag) return
+  private onUserStampMove(event: PointerEvent): void {
+    const drag = this.userDrag
+    if (!drag || event.pointerId !== drag.pointerId) return
     event.preventDefault()
     const rect = this.viewportEl.getBoundingClientRect()
     const width = this.viewportEl.clientWidth || 1
     const height = this.viewportEl.clientHeight || 1
     const start = this.unproject(
-      this.userDrag.startX - rect.left,
-      this.userDrag.startY - rect.top,
+      drag.startX - rect.left,
+      drag.startY - rect.top,
       width,
       height,
     )
     const current = this.unproject(event.clientX - rect.left, event.clientY - rect.top, width, height)
-    let nextX = Math.min(1, Math.max(0, this.userDrag.originX + current[0] - start[0]))
-    let nextY = Math.min(1, Math.max(0, this.userDrag.originY + current[1] - start[1]))
-    if (this.userDrag.snapRoute && this.itinerary) {
-      const projection = this.itineraryProjection(this.itinerary, { x: nextX, y: nextY })
-      if (projection) {
-        nextX = projection.point.x
-        nextY = projection.point.y
-      }
-    }
-    this.state.userPosition = { x: nextX, y: nextY }
+    const point = { x: Math.min(1, Math.max(0, drag.originX + current[0] - start[0])),
+      y: Math.min(1, Math.max(0, drag.originY + current[1] - start[1])) }
+    const route = event.altKey ? undefined : this.positionSnapRoute()
+    const projection = route && this.itineraryProjection(route, point)
+    drag.moved = true
+    drag.snapRoute = Boolean(projection)
+    this.userStampEl.classList.toggle('is-route-snap', drag.snapRoute)
+    this.state.userPosition = projection?.point ?? point
     this.state.atPlaceId = undefined
     this.updateUserStamp()
     this.requestDraw()
   }
 
-  private onUserStampUp = (event: PointerEvent): void => {
-    if (!this.userDrag) return
-    const wasRouteSnap = this.userDrag.snapRoute
+  private onUserStampUp(event: PointerEvent): void {
+    const drag = this.userDrag
+    if (!drag || event.pointerId !== drag.pointerId) return
     this.userDrag = null
     this.userStampEl.classList.remove('dragging')
     this.userStampEl.classList.remove('is-route-snap')
     if (this.userStampEl.hasPointerCapture(event.pointerId)) {
       this.userStampEl.releasePointerCapture(event.pointerId)
     }
+    if (!drag.moved) return
+    if (event.type === 'pointercancel') {
+      this.state.userPosition = { x: drag.originX, y: drag.originY }
+      this.state.atPlaceId = drag.originPlaceId
+      this.requestDraw()
+      return
+    }
     const user = this.state.userPosition
     if (user) {
       const marker = event.altKey ? undefined : this.nearestMarkerAt(user.x, user.y)
-      this.state.atPlaceId = marker?.id
-      if (marker) this.toast(`我在 ${marker.name}`)
+      const atPlace = marker && (!drag.snapRoute || pointDistance(user, marker) <= 1e-8) ? marker : undefined
+      this.state.atPlaceId = atPlace?.id
+      if (atPlace) this.toast(`我在 ${atPlace.name}`)
     }
-    if (wasRouteSnap) this.renderItineraryShelf()
     this.refreshContext()
     this.persist()
     this.requestDraw()
+  }
+
+  private positionSnapRoute(): LayerItinerary | undefined {
+    const route = this.itinerary
+    if (this.state.snapPositionToItinerary !== false && !this.itineraryEdit && route && route.stops.length >= 2) return route
+  }
+
+  private onPositionRouteSnap = (event: Event): void => {
+    const target = event.target
+    if (!(target instanceof HTMLInputElement) || !target.hasAttribute('data-position-route-snap')) return
+    this.state.snapPositionToItinerary = target.checked
+    for (const container of [this.positionContentEl, this.contextModalEl]) {
+      const toggle = container.querySelector<HTMLInputElement>('[data-position-route-snap]')
+      if (toggle) toggle.checked = target.checked
+    }
+    this.updateUserStamp()
+    this.persist()
   }
 
   private radiusLabel(): string {
