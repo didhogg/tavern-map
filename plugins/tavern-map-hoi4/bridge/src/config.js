@@ -37,6 +37,7 @@ const DEFAULTS = {
   mapSmootherTimeoutSeconds: 60,
   guiGraphMaxNodes: 10_000_000,
   guiGraphTimeoutMs: 300_000,
+  guiFontMaxBytes: 16 * 1024 * 1024,
   guiRowYTolerance: 6,
   artifactMaxBytes: 4 * 1024 ** 3,
   artifactMaxSingleBytes: 1024 ** 3,

@@ -13,8 +13,8 @@ const { labelText, textTokens } = require('./guiText');
 const { contexts } = require('./guiScopes');
 const { DEFAULTS } = require('../config');
 
-const PARSER_VERSION = 'sem-8';
-const BUILD_REVISION = 3;
+const PARSER_VERSION = 'sem-9';
+const BUILD_REVISION = 4;
 
 function shortHash(text, len = 20) {
   return crypto.createHash('sha1').update(String(text)).digest('hex').slice(0, len);
@@ -74,7 +74,9 @@ class SemanticIndex {
     this.gui = options.gui || loadGuiGraph(playset, config, this.log);
     this.stats = null;
     this.revision = null;
-    this.subjectNames = new Map();
+    this.stateBlocks = new Map();
+    this.stateNames = new Map();
+    this.victoryPointNames = new Map();
     this.stateRefs = new Map();
     this.provinceRefs = new Map();
     this.strategicRegions = [];
@@ -82,17 +84,70 @@ class SemanticIndex {
     this.strategicFiles = [];
   }
 
-  loadSubjectNames() {
-    const rows = this.db
-      .prepare(
-        `SELECT subject_id, name, last_revision FROM subjects
-         WHERE kind IN ('state','province') AND name IS NOT NULL
-         ORDER BY last_revision DESC, subject_id`
-      )
-      .all();
-    for (const row of rows) {
-      if (!this.subjectNames.has(row.subject_id)) this.subjectNames.set(row.subject_id, row.name);
+  // 州、省的名字只取当前组合自己的游戏文件：
+  //   州 = 州定义块里写的 name 键 → 本地化（和战略区域同一做法）
+  //   省 = 游戏给胜利点起名的本地化键 VICTORY_POINTS_<省编号>；没有胜利点的省游戏里本来就没有名字
+  // 不从任何战役的存档对象里取名字，换组合、换版本时跟着重建。
+  loadPlaceNames() {
+    const byFile = new Map();
+    for (const [id, block] of this.stateBlocks) {
+      if (!byFile.has(block.file)) byFile.set(block.file, []);
+      byFile.get(block.file).push([id, block]);
     }
+    for (const [file, blocks] of byFile) {
+      let text;
+      try {
+        text = fs.readFileSync(file, 'utf8').replace(/^﻿/, '');
+      } catch {
+        continue;
+      }
+      for (const [id, block] of blocks) {
+        let root;
+        try {
+          root = parseScript(text.slice(block.start, block.end));
+          if (root.entries.length === 1 && root.entries[0].value && root.entries[0].value.type === 'object') root = root.entries[0].value;
+        } catch {
+          root = null;
+        }
+        const nameEntry = root ? scalarEntry(root, 'name') : null;
+        const key = nameEntry ? String(scalarValue(nameEntry)) : null;
+        const loc = key ? this.loc.lookup(key) : null;
+        this.stateNames.set(id, { key, loc, name: loc ? loc.display_text : key });
+      }
+    }
+    this.victoryPointNames = this.loc.lookupPrefix('VICTORY_POINTS_');
+  }
+
+  stateDisplay(id) {
+    const found = this.stateNames.get(id);
+    return found && found.name ? found : { key: null, loc: null, name: `州 ${id}` };
+  }
+
+  provinceDisplay(id, stateId) {
+    const loc = this.victoryPointNames.get(`VICTORY_POINTS_${id}`) || null;
+    if (loc && loc.display_text) return { loc, name: loc.display_text };
+    const state = stateId ? this.stateNames.get(stateId) : null;
+    return { loc: null, name: state && state.name ? `省 ${id}（${state.name}）` : `省 ${id}` };
+  }
+
+  static locRef(loc) {
+    return { kind: 'localisation', relativePath: loc.source_file, line: loc.source_line, contentId: loc.raw_line_content_id, key: loc.key };
+  }
+
+  // 对象列表（/v2/subjects）里的州、省名字跟当前组合的区划名一致。只改属于当前组合的战役；
+  // 别的组合的旧战役保留它们自己入库时的名字，切回那个组合重建时再按它的文件更正。
+  syncSubjectNames() {
+    const result = this.db.prepare(
+      `UPDATE subjects SET name = (
+         SELECT r.display_name FROM semantic_regions r WHERE r.partition_id = subjects.kind AND r.region_id = subjects.subject_id)
+       WHERE kind IN ('state', 'province')
+         AND stream_id IN (SELECT stream_id FROM streams WHERE playset_id = ?)
+         AND EXISTS (SELECT 1 FROM semantic_regions r WHERE r.partition_id = subjects.kind AND r.region_id = subjects.subject_id
+                     AND r.display_name IS NOT subjects.name)`
+    ).run(this.playset.playsetId);
+    const changed = Number(result.changes || 0);
+    if (changed) this.log(`对象名字按当前组合更正 ${changed} 个州 / 省`);
+    return changed;
   }
 
   loadStateFiles() {
@@ -123,6 +178,7 @@ class SemanticIndex {
             contentId: null,
           };
           this.stateRefs.set(id, ref);
+          this.stateBlocks.set(id, { file, start: m.index, end: close + 1 });
           if (pm) {
             const provinceList = (pm[1].match(/\d+/g) || []).map(Number);
             for (const provinceId of provinceList) {
@@ -323,6 +379,7 @@ class SemanticIndex {
       contextType: script?.contextType ?? null, playerScope: Boolean(context.player),
       parentWindowToken: script?.parentWindowToken ?? null, parentWindowName: script?.parentWindowName ?? null,
       parentScriptedGui: script?.parentScriptedGui ?? null,
+      scriptedGuiName: script?.name ?? null, scriptedWindowName: script?.windowName ?? null,
     });
     const refs = script ? [ref, this.guiRef(script, insert)] : [ref];
     insert.group.run(groupId, parentId, context.scope, title?.label || humanize(element.name), element.name, element.elementType,
@@ -360,10 +417,6 @@ class SemanticIndex {
       scriptedGuis: graph.scriptedGuis.length };
   }
 
-  regionName(subjectId, fallback) {
-    return this.subjectNames.get(subjectId) || fallback;
-  }
-
   buildRegions(insert) {
     const stateIds = new Set([...this.provinceToState.values()]);
     for (const id of this.stateRefs.keys()) stateIds.add(id);
@@ -378,7 +431,9 @@ class SemanticIndex {
       const regionId = `state:${id}`;
       const subjectId = `state:${id}`;
       const ref = this.stateRefs.get(id) || { kind: 'state_definition', relativePath: 'history/states' };
-      insert.region.run('state', regionId, null, this.regionName(subjectId, `州 ${id}`), subjectId, 'state', '[]', JSON.stringify([ref]), this.revision);
+      const display = this.stateDisplay(id);
+      const refs = display.loc ? [ref, SemanticIndex.locRef(display.loc)] : [ref];
+      insert.region.run('state', regionId, null, display.name, subjectId, 'state', '[]', JSON.stringify(refs), this.revision);
       regionCount += 1;
     }
     for (const id of provinceIds) {
@@ -387,7 +442,9 @@ class SemanticIndex {
       const stateId = this.provinceToState.get(id);
       const parent = stateId ? `state:${stateId}` : null;
       const ref = this.provinceRefs.get(id) || { kind: 'state_definition', relativePath: 'history/states' };
-      insert.region.run('province', regionId, parent, this.regionName(subjectId, `省 ${id}`), subjectId, 'province', '[]', JSON.stringify([ref]), this.revision);
+      const display = this.provinceDisplay(id, stateId);
+      const refs = display.loc ? [ref, SemanticIndex.locRef(display.loc)] : [ref];
+      insert.region.run('province', regionId, parent, display.name, subjectId, 'province', '[]', JSON.stringify(refs), this.revision);
       regionCount += 1;
       if (stateId) {
         insert.membership.run('state', `state:${stateId}`, regionId, 'province', JSON.stringify([ref]), this.revision);
@@ -415,7 +472,6 @@ class SemanticIndex {
 
   build() {
     const t0 = Date.now();
-    this.loadSubjectNames();
     this.loadStateFiles();
     this.loadStrategicRegions();
     this.revision = this.computeRevision();
@@ -423,8 +479,10 @@ class SemanticIndex {
     if (getMeta(this.db, 'semanticBuildVersion') === buildKey) {
       this.stats = JSON.parse(getMeta(this.db, 'semanticStats') || '{}');
       this.log('语义索引使用缓存 ' + this.revision);
+      this.syncSubjectNames();
       return this.stats;
     }
+    this.loadPlaceNames();
     const insert = {
       source: this.db.prepare(
         `INSERT OR REPLACE INTO semantic_sources(source_kind, relative_path, source_hash, source_order, content_id, status, detail_json, semantic_revision)
@@ -470,6 +528,7 @@ class SemanticIndex {
       setMeta(this.db, 'semanticBuiltAt', new Date().toISOString());
       setMeta(this.db, 'semanticBuildVersion', buildKey);
     });
+    this.syncSubjectNames();
     this.stats = counts;
     this.log(`semantics: ${JSON.stringify(counts)} revision=${this.revision}`);
     return counts;

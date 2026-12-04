@@ -15,17 +15,17 @@ const client = new Hoi4V2('http://127.0.0.1:48141', 'test-only')
 const json = (value) => Response.json({ protocolVersion: 2, streamId: 'fixture', ...value })
 const names = { fields: new Map(), subjects: new Map() }
 
-test('panel directories and child groups load every page of readable panels', async () => {
+test('panel directories and child groups load every page of applicable panels, including unread panels', async () => {
   const point = { streamId: 'fixture', revision: 2, semanticRevision: 'sem-fixture' }
   const visible = Array.from({ length: 510 }, (_, index) => ({
-    groupId: 'group:' + index, displayName: '面板 ' + index, presentationRole: 'panel', availability: { observed: true },
+    groupId: 'group:' + index, displayName: '面板 ' + index, presentationRole: 'panel', availability: { observed: index > 0, applicable: true },
   }))
   const queries = []
   const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
     point,
     api: { async *pages(_path, query) {
       queries.push(query)
-      yield { items: [{ ...visible[0], groupId: 'unreadable', availability: { observed: false } }] }
+      yield { items: [{ ...visible[0], groupId: 'other-country', availability: { observed: false, applicable: false } }] }
       for (let start = 0; start < visible.length; start += 75) yield { items: visible.slice(start, start + 75) }
     } },
   })
@@ -76,8 +76,9 @@ test('object pagination replaces the page, reuses earlier pages and keeps readin
 
 test('recent automatic events fill the requested count across quiet ranges and stop at the pull watermark', async () => {
   const requests = []
-  const records = [{ recordId: 'early', seq: 98 }, { recordId: 'middle', seq: 445 },
-    { recordId: 'last', seq: 590 }, { recordId: 'future', seq: 612 }]
+  const records = [{ recordId: 'early', seq: 98, payload: {} }, { recordId: 'middle', seq: 445, payload: {} },
+    { recordId: 'same', seq: 582, payload: {} }, { recordId: 'last', seq: 590, payload: { sameAs: ['same'] } },
+    { recordId: 'future', seq: 612, payload: {} }]
   const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
     api: { async *pages(_path, query) {
       requests.push([query.after, query.throughSeq])
@@ -87,6 +88,24 @@ test('recent automatic events fill the requested count across quiet ranges and s
   const recent = await panel.recentEvents({ ids: ['country:A'] }, { streamId: 'game', through: 600 }, 2, signal)
   assert.deepEqual(recent.map((row) => row.recordId), ['middle', 'last'])
   assert.deepEqual(requests, [[450, 600], [150, 450]])
+})
+
+test('the first broadcast view uses the bridge comparison for the pinned snapshot', async () => {
+  const point = { streamId: 'same', revision: 3, through: 20 }
+  const seen = []
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), { point,
+    api: { async *pages(path, query) {
+      seen.push([path, query.kind, query.throughSeq])
+      yield { items: [{ payload: { changes: { fromRevision: 3, toRevision: 4 } } }, {
+        gameTime: '1936-01-05T05:00', payload: { changes: { fromRevision: 2, toRevision: 3 },
+          saveEvents: { fromGameTime: '1936-01-04T05:00' } },
+      }] }
+    } },
+  })
+  await panel.existingComparison(point, signal)
+  assert.deepEqual(seen, [['/v2/broadcast', 'save_pair', 20]])
+  assert.deepEqual(panel.lastComparison, { fromRevision: 2, toRevision: 3, fromTime: '1936-01-04T05:00',
+    toTime: '1936-01-05T05:00', origin: 'existing_pair' })
 })
 
 test('the chat checkbox pauses the current automatic items and rechecking resets both tabs while keeping sending enabled', async () => {
@@ -370,18 +389,15 @@ test('event and reading presentations keep story and values without forwarding s
   assert.doesNotMatch(readingLines(reading, names).join('\n'), /XYZ|test_variable|abcdef|原始值/)
 })
 
-test('panel metadata excludes generated control names and reads precise tooltip bindings', async () => {
-  const { panelTitle, bindingTitle } = await import('../src/hoi4-v2-display.ts')
-  assert.equal(panelTitle({ displayName: 'equipment grid container', elementName: 'equipment_grid_container', elementType: 'containerWindowType' }), undefined)
-  assert.equal(panelTitle({ displayName: '拖拽改变优先级。', elementName: 'priority_container' }), undefined)
+test('panel display uses the bridge title and filled row with an explicit marker for missing values', async () => {
+  const { panelTitle, bindingTitle, panelText } = await import('../src/hoi4-v2-display.ts')
+  assert.equal(panelTitle({ displayName: 'equipment grid container', elementName: 'equipment_grid_container', elementType: 'containerWindowType' }), 'equipment grid container')
+  assert.equal(panelTitle({ displayName: '拖拽改变优先级。', elementName: 'priority_container' }), '拖拽改变优先级。')
   assert.equal(panelTitle({ displayName: 'Infrastructure', elementName: 'industry_view', elementType: 'windowType' }), 'Infrastructure')
-  const binding = { bindingStatus: 'resolved', expression: 'sample_share', unit: 'percent', elementName: 'raw_sample_text', displayName: 'raw sample text',
-    sourceRefs: [{ kind: 'localisation', rawValue: '杂项\\n§G[?sample_share|0]%建筑占比§!\\n其他项目' }] }
+  const binding = { bindingStatus: 'resolved', displayName: '建筑占比', filled: { text: '建筑占比：27% [NextValue]',
+    unresolved: [{ raw: '[NextValue]', reason: 'author_observation_pending' }] } }
   assert.equal(bindingTitle(binding), '建筑占比')
-  assert.equal(bindingTitle({ ...binding, expression: 'another_field' }), undefined)
-  const compound = { ...binding, unit: 'percent', sourceRefs: [{ kind: 'localisation',
-    rawValue: '§G[?sample_share|0]%建筑占比：§!$[?sample_total|2]万' }] }
-  assert.equal(bindingTitle(compound), '建筑占比')
+  assert.equal(panelText(binding), '建筑占比：27% 〔判断中〕')
 })
 
 test('whole-panel selection tracks hidden children, toggles mixed, clears extensions and preserves sibling rules', async () => {

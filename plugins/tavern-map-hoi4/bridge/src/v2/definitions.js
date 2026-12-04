@@ -17,6 +17,25 @@ function shortHash(text) {
   return crypto.createHash('sha1').update(text).digest('hex').slice(0, 16);
 }
 
+function logTemplates(root) {
+  const templates = [];
+  function walk(object, block, optionIndex) {
+    for (const entry of object?.entries || []) {
+      if (entry.key === 'log' && entry.op === '=') {
+        const text = scalarValue(entry);
+        if (typeof text === 'string' && text.trim()) templates.push({ text, block, optionIndex });
+      }
+      if (entry.value?.type === 'object') walk(entry.value, block, optionIndex);
+    }
+  }
+  let optionIndex = 0;
+  for (const entry of root?.entries || []) {
+    if (entry.key === 'log') walk({ entries: [entry] }, null, null);
+    else if (entry.value?.type === 'object') walk(entry.value, entry.key, entry.key === 'option' ? optionIndex++ : null);
+  }
+  return templates;
+}
+
 function fileHash(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
@@ -207,6 +226,7 @@ class DefinitionIndex {
         title: titleEntries,
         desc: descEntries,
         options,
+        logTemplates: logTemplates(root),
         trigger: rawField('trigger'),
         immediate: rawField('immediate'),
         after: rawField('after'),
@@ -239,7 +259,9 @@ class DefinitionIndex {
     }
     const text = buf.toString('utf8').replace(/^\uFEFF/, '');
     const hash = fileHash(buf);
-    const blocks = extractBlocks(text, /(?:^|\n)[ \t]*focus\s*=\s*\{/);
+    // The engine's three ways to declare a focus: focus = { } inside a focus tree, and
+    // shared_focus = { } / joint_focus = { } at the top of a file, used by trees by id.
+    const blocks = extractBlocks(text, /(?:^|\n)[ \t]*(?:shared_|joint_)?focus\s*=\s*\{/);
     let count = 0;
     for (const block of blocks) {
       let root;
@@ -253,6 +275,7 @@ class DefinitionIndex {
       const payload = {
         kind: 'focus',
         key: id,
+        logTemplates: logTemplates(root),
         title: entriesByKey(root, 'title').map((e) => this.resolve(e, block.raw)),
         desc: entriesByKey(root, 'desc').map((e) => this.resolve(e, block.raw)),
         completionReward: (() => {
@@ -301,6 +324,9 @@ class DefinitionIndex {
       const payload = {
         kind: 'decision',
         key,
+        logTemplates: logTemplates(parsed),
+        mission: Boolean(firstEntry(parsed, 'days_mission_timeout') || firstEntry(parsed, 'timeout_effect') ||
+          firstEntry(parsed, 'activation')),
         categoryKey,
         categoryTitle: this.loc.lookup(categoryKey)?.display_text || categoryKey,
         title: entriesByKey(parsed, 'title').map((e) => this.resolve(e, raw)),
@@ -433,7 +459,7 @@ class DefinitionIndex {
 
   build() {
     const t0 = Date.now();
-    const buildVersion = 'v2-def-8';
+    const buildVersion = 'v2-def-10';
     const cached = getMeta(this.db, 'defBuildVersion') === `${contentKeyOf(this.playset)}|${this.config.language || ''}|${buildVersion}`;
     const countRow = this.db.prepare('SELECT COUNT(*) AS n FROM definitions WHERE playset_id = ?').get(this.playset.playsetId);
     if (cached && countRow && Number(countRow.n) > 0) {

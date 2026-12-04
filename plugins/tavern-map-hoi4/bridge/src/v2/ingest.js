@@ -6,6 +6,8 @@ const crypto = require('crypto');
 const { transaction, setMeta, getMeta } = require('./db');
 const { subjectIdFor } = require('./eventStore');
 const { ReadingWriter } = require('./readingStore');
+const { DefinitionIndex } = require('./definitions');
+const { saveEvents } = require('./saveEvents');
 
 const rows = require('./readingRows');
 
@@ -107,11 +109,13 @@ class SnapshotIngestor {
       const row = this.loc.lookup(tag);
       return row ? row.display_text : tag;
     }
-    if (kind === 'state') {
-      const row = this.loc.lookup(`STATE_${gameId}`);
-      return row ? row.display_text : `州 ${gameId}`;
+    if (kind === 'state' || kind === 'province') {
+      // 和 /v2/semantics 的区划同一来源：当前组合的州定义名字键、游戏胜利点名字（见 semantics.js loadPlaceNames）
+      if (!this.regionName) this.regionName = this.db.prepare('SELECT display_name FROM semantic_regions WHERE partition_id = ? AND region_id = ?');
+      const row = this.regionName.get(kind, `${kind}:${gameId}`);
+      if (row && row.display_name) return row.display_name;
+      return kind === 'state' ? `州 ${gameId}` : `省 ${gameId}`;
     }
-    if (kind === 'province') return `省 ${gameId}`;
     return String(gameId);
   }
 
@@ -460,18 +464,35 @@ class SnapshotIngestor {
   }
 
   // 每份新存档只登记比较哪两版。明细和面板广播都从同一份读数变化算。
+  // 同时从两份存档里游戏自己的记录算出这段时间的事件、国策、决议（saveEvents.js），
+  // 算的结果（或跳过、出错的原因）记在这条比较记录里。
   diff(streamId, revision, previousRevision) {
     if (!previousRevision) return 0;
     const snapshot = this.db.prepare('SELECT game_time, observed_at FROM snapshots WHERE stream_id = ? AND revision = ?')
       .get(streamId, revision);
-    this.events.addMany(streamId, [{
+    let found;
+    try {
+      found = saveEvents({ db: this.db, definitions: this.definitionIndex(), loc: this.loc, streamId, fromRevision: previousRevision, toRevision: revision });
+    } catch (e) {
+      this.log(`save events ${streamId} ${previousRevision}->${revision} failed: ${e.stack || e.message}`);
+      found = { events: [], summary: { status: 'failed', fromRevision: previousRevision, toRevision: revision, error: e.message } };
+    }
+    this.events.addMany(streamId, [...found.events, {
       recordId: 'save_pair_' + hashId([streamId, previousRevision, revision].join('|')),
       category: 'diff', kind: 'save_pair',
       gameTime: snapshot.game_time, observedAt: snapshot.observed_at,
       title: '比较两份存档', source: 'save_diff',
-      payload: { changes: { streamId, fromRevision: previousRevision, toRevision: revision, groupBy: 'panel' } },
+      payload: { changes: { streamId, fromRevision: previousRevision, toRevision: revision, groupBy: 'panel' }, saveEvents: found.summary },
     }]);
+    const s = found.summary;
+    this.log(`save events ${streamId} ${previousRevision}->${revision}: ${s.status}${s.reason ? ` (${s.reason})` : ''} ${JSON.stringify(s.counts ? s.counts.written : {})}`);
     return 1;
+  }
+
+  // Titles of events, focuses and decisions of the current playset (built by the bridge).
+  definitionIndex() {
+    if (!this.definitions) this.definitions = new DefinitionIndex(this.playset, this.config, this.db, this.content, this.loc);
+    return this.definitions;
   }
 
   addSaveCheckpoint(streamId, checkpointId, revision, gameTime, observedAt, sha, throughSeq) {

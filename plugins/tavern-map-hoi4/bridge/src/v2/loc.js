@@ -208,6 +208,20 @@ class LocIndex {
     return null;
   }
 
+  // 一次取出某个前缀下的全部生效条目（键 → 条目），语言先后和 lookup() 相同。
+  lookupPrefix(prefix, playsetId = this.playset.playsetId) {
+    const out = new Map();
+    const langs = [this.config.language || 'l_simp_chinese', 'l_english'];
+    const stmt = this.db.prepare(
+      `SELECT e.* FROM loc_effective x JOIN loc_entries e ON e.id = x.entry_id
+       WHERE x.playset_id = ? AND x.language = ? AND x.key >= ? AND x.key < ?`
+    );
+    for (const lang of langs) {
+      for (const row of stmt.all(playsetId, lang, prefix, `${prefix}￿`)) if (!out.has(row.key)) out.set(row.key, row);
+    }
+    return out;
+  }
+
   entries(key, playsetId = this.playset.playsetId) {
     return this.db
       .prepare('SELECT * FROM loc_entries WHERE playset_id = ? AND key = ? ORDER BY language, source_order, id')

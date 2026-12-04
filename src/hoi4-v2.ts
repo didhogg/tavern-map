@@ -20,7 +20,7 @@ export type Status = {
       definitions?: { complete: boolean; gameMounted: boolean; gameReadable: boolean; launcherReadable: boolean
         unreadableDescriptors: number; unreadableMods: number } | null
     }
-    semanticGroups?: { status?: string }
+    semanticGroups?: { status?: string; authorJudgement?: { status: string; finished: number; total: number | null } }
     realtime?: { status?: string }
     pauseObservation?: { automaticAvailable?: boolean }
     savePublish?: { latestCheckpoint?: string | null }
@@ -71,7 +71,8 @@ export type Reading = {
   recordId: string; subjectId: string; fieldId: string; entryOrdinal: number; keyRaw: string
   value: { type: string; text: string | null; json: unknown; raw: string | null; status: string }
   source: string; observedAt: string; content: ContentRef | null
-  bindingIds?: string[]; groupIds?: string[]; tier?: string; presentation?: { name: string; group: string; unit?: string }
+  bindingIds?: string[]; groupIds?: string[]; tier?: string
+  presentation?: { name: string; group: string; unit?: string; panelRow?: boolean; parentBindingId?: string | null; pending?: boolean }
 }
 export type ValueChange = {
   revision?: number; valueText?: string | null; valueType?: string; valueJson?: unknown
@@ -93,19 +94,26 @@ export type Broadcast = {
     log?: { countryName?: string; countryTag?: string | null; eventKey?: string; action?: string }
     raw?: ContentRef
     definition?: Definition | null; definitionStatus?: string
-    choice?: { observed: boolean; status: string; optionId?: string; actor?: string; evidence?: string }
+    choice?: { observed: boolean; status: string; optionId?: string; optionIndex?: number; actor?: string; evidence?: string }
+    effectObservation?: { status: string }
+    sameAs?: string[]; hidden?: boolean; countryTags?: string[]
+    timing?: { status: string; fromGameTime?: string; toGameTime?: string }
+    changes?: { fromRevision: number; toRevision: number }
+    saveEvents?: { fromGameTime?: string; toGameTime?: string }
   }
 }
 export type SemanticGroup = {
   groupId: string; parentGroupId: string | null; displayName: string; tier: string
   elementName?: string; elementType?: string; presentationRole?: string
-  availability?: { status: string; observed: boolean; observedRecords: number }
+  availability?: { status: string; observed: boolean; observedRecords: number; applicable?: boolean; authorCategory?: { status: string; hidden?: boolean } }
   readings?: { saveSection?: string }
 }
 export type SemanticBinding = {
   bindingId: string; groupId: string; fieldIds: string[]; displayName: string
   tier: string; unit: string | null; bindingStatus: string
   elementName?: string; expression?: string; sourceRefs?: { kind: string; rawValue?: string }[]
+  parentBindingId?: string | null
+  filled?: { text: string; status: string; unresolved: { raw: string; reason: string }[] }
 }
 export type SemanticRegion = {
   regionId: string; partitionId: string; parentRegionId: string | null; displayName: string

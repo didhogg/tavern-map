@@ -7,7 +7,9 @@ const fields: Record<string, string> = {
   'game.date': '游戏时间', 'game.player': '玩家国家', 'game.version': '游戏版本', 'save.version': '存档版本',
 }
 export const kinds: Record<string, string> = {
-  mod_event: '游戏事件', focus_completed: '国策完成', player_focus: '玩家国策', decision_taken: '决议',
+  game_event: '游戏事件', mod_event: '游戏事件', focus_completed: '国策完成', player_focus: '玩家国策', decision_taken: '决议',
+  definition_mentioned: '日志提到', event_option_selected: '事件选项已观察', focus_started: '国策开始',
+  decision_ended: '决议结束', decision_cancelled: '决议取消', mission_completed: '任务完成', mission_timed_out: '任务超时',
   state_owner_change: '领土归属变化', state_controller_change: '州控制权变化', province_controller_change: '省份控制权变化',
   variable_change: '数值变化', field_change: '读数变化', war_declared: '宣战',
 }
@@ -38,46 +40,20 @@ function localizedText(value: LocalText): string | undefined {
 }
 
 const normalized = (value: string): string => value.toLowerCase().replace(/[\s_.-]+/g, '')
-const controlCue = /拖拽.{0,12}(?:顺序|优先级)|点击(?:此处|切换|开启|关闭)|按住|在.{0,18}(?:上|内)开启[／/]关闭|(?:^|\s)(?:click|drag) to /iu
 export function panelTitle(group: SemanticGroup): string | undefined {
-  if (group.readings?.saveSection) return plainTitle(group.displayName)
-  if (group.presentationRole && group.presentationRole !== 'panel') return undefined
-  const text = plainTitle(group.displayName)
-  if (!text || text.length > 54 || /\n|[。！？!?；;%]/.test(text) || controlCue.test(text)) return undefined
-  if (group.elementName && normalized(text) === normalized(group.elementName) &&
-      (!group.presentationRole || group.presentationRole !== 'panel')) return undefined
-  if (group.elementType && !/window|container/i.test(group.elementType) && group.presentationRole !== 'panel') return undefined
-  return text.replace(/[：:]+$/, '').trim() || undefined
+  return group.displayName?.trim() || undefined
 }
 
 export function bindingTitle(binding: SemanticBinding): string | undefined {
-  if (binding.bindingStatus !== 'resolved') return undefined
-  const text = plainTitle(binding.displayName)
-  if (text && text.length <= 90 && !/\n|[。！？!?；]/.test(text) && !controlCue.test(text) &&
-      (!binding.elementName || normalized(text) !== normalized(binding.elementName)) &&
-      (!binding.expression || normalized(text) !== normalized(binding.expression))) return text.replace(/[：:]+$/, '')
-  // Use the author’s tooltip label only at a colon or percentage next to the exact
-  // reference. A nearby label for a different expression is not a fallback.
-  const expression = binding.expression
-  if (!expression) return undefined
-  for (const ref of binding.sourceRefs ?? []) {
-    if (ref.kind !== 'localisation' || !ref.rawValue) continue
-    for (const line of ref.rawValue.replace(/\\n/g, '\n').split('\n')) {
-      const raw = line.replace(controlMarkup, '')
-      const tokens = [...raw.matchAll(/\$?\[\?([\w.^:@-]+)(?:\|[^\]\n]+)?\]\$?/g)]
-      for (const [index, token] of tokens.entries()) {
-        if (token[1] !== expression || token.index === undefined) continue
-        const previous = tokens[index - 1]
-        const following = tokens[index + 1]
-        const before = raw.slice(previous ? previous.index! + previous[0].length : 0, token.index).trim()
-        const after = raw.slice(token.index + token[0].length, following?.index).trim()
-        const named = /[：:]$/.test(before) ? before.replace(/^[%％]\s*|[：:]$/g, '') :
-          /^[%％]/.test(after) && binding.unit === 'percent' ? after.replace(/^[%％]\s*|[：:]$/g, '') : ''
-        const label = plainTitle(named)
-        if (label && label.length <= 60 && !/[。！？!?；]/.test(label) && !controlCue.test(label)) return label
-      }
-    }
+  return binding.displayName?.trim() || undefined
+}
+
+export function panelText(binding: SemanticBinding): string {
+  let text = binding.filled?.text || bindingTitle(binding) || '未取得面板文字'
+  for (const { raw, reason } of binding.filled?.unresolved ?? []) {
+    if (raw) text = text.replace(raw, reason === 'author_observation_pending' ? '〔判断中〕' : '〔未取得读数〕')
   }
+  return text
 }
 export function labelField(id: string, names: Names, _fallback: string): { name: string; group: string; known: boolean; unit?: string } {
   const meta = names.fields.get(id) ?? names.fields.get(fieldKind(id))
@@ -125,12 +101,14 @@ function visibleScalar(fieldId: string, text: string | null | undefined, kind: s
 }
 
 export function readingValue(row: Reading, names: Names): string {
+  if (row.presentation?.panelRow) return row.value.text ?? '未取得读数'
   const unit = displayUnit(row.presentation?.unit ?? labelField(row.fieldId, names, row.keyRaw).unit)
   const text = visibleScalar(row.fieldId, row.value.text, row.value.type, names)
   return text !== undefined ? text + (unit ? ' ' + unit : '') : statuses[row.value.status] ?? '未取得可读值'
 }
 
 export function readableReading(row: Reading, names: Names): boolean {
+  if (row.presentation?.panelRow) return Boolean(row.value.text)
   return (!!row.presentation?.name || labelField(row.fieldId, names, row.keyRaw).known) &&
     (visibleScalar(row.fieldId, row.value.text, row.value.type, names) !== undefined || row.value.status === 'explicit_empty')
 }
@@ -146,7 +124,7 @@ export function readableChange(row: Broadcast, names: Names): boolean {
 }
 
 export function titleOf(row: Broadcast, names: Names): string {
-  if (row.category !== 'diff') return plainTitle(row.title) ?? kinds[row.kind] ?? '游戏记录'
+  if (row.category !== 'diff' || row.source === 'save_record') return plainTitle(row.title) ?? kinds[row.kind] ?? '游戏记录'
   const { subjectId, fieldId, old, new: next, comparison } = row.payload
   if (!subjectId || !fieldId) return '读数变化'
   const field = labelField(fieldId, names, '')
@@ -159,6 +137,8 @@ export function titleOf(row: Broadcast, names: Names): string {
 
 export function readingLines(row: Reading, names: Names): string[] {
   const group = row.presentation?.group ? row.presentation.group + ' · ' : ''
+  if (row.presentation?.panelRow) return [labelSubject(row.subjectId, names) + ' · ' + group + readingValue(row, names),
+    '游戏面板 · ' + (row.observedAt || '存档时间未知')]
   return [labelSubject(row.subjectId, names) + ' · ' + group + readingTitle(row, names) + ' · ' + readingValue(row, names),
     '存档读数' + (row.observedAt ? ' · ' + row.observedAt : '')]
 }
@@ -166,7 +146,7 @@ export function readingLines(row: Reading, names: Names): string[] {
 export type DetailPart = { label?: string; text: string }
 export function recordParts(row: Broadcast, names: Names): DetailPart[] {
   const { log, choice, comparison } = row.payload
-  if (row.category === 'diff') return [
+  if (row.category === 'diff' && row.source !== 'save_record') return [
     { text: titleOf(row, names) },
     ...(comparison ? [{ label: comparison.group || '面板变化', text: '比较 ' +
       (comparison.fromTime ?? '存档 ' + comparison.fromRevision) + ' → ' + (comparison.toTime ?? '存档 ' + comparison.toRevision) }] : []),
@@ -178,6 +158,9 @@ export function recordParts(row: Broadcast, names: Names): DetailPart[] {
     const name = plainTitle(log.countryName)
     parts.push({ label: '来源', text: '实机日志' + (name ? ' · ' + name : '') })
   }
+  if (row.source === 'save_record') parts.push({ label: '来源', text: row.payload.timing?.status === 'computed'
+    ? '按存档中的剩余时间推算' : '在两份存档之间观测到' })
+  if (row.payload.hidden) parts.push({ label: '游戏定义', text: '隐藏事件' })
   const paragraphs = data?.desc?.map(localizedText).filter((text): text is string => !!text) ?? []
   for (const text of paragraphs) parts.push({ label: '游戏定义正文', text })
   if (!paragraphs.length) parts.push({ text: '暂无可读正文。' })
@@ -190,10 +173,13 @@ export function recordParts(row: Broadcast, names: Names): DetailPart[] {
   }
   if (log || choice) {
     const selection = choice?.observed ? data?.options?.find((item) =>
-      item.optionId === choice.optionId || (item.index !== undefined && String(item.index) === choice.optionId)) : undefined
+      (choice.optionIndex != null && item.index === choice.optionIndex) ||
+      (choice.optionId != null && (item.optionId === choice.optionId || String(item.index) === choice.optionId))) : undefined
     const label = selection?.name?.map(localizedText).filter(Boolean).join(' / ')
-    parts.push({ label: '实际选择', text: choice?.observed ? label || '已观测到选择，选项名称未取得。' : '实机日志未记录选项。' })
+    parts.push({ label: '实际选择', text: choice?.observed ? label || '已观测到选择，选项名称未取得。' :
+      log ? '实机日志未记录选项。' : '当前来源未记录选项。' })
   }
+  if (row.payload.effectObservation?.status === 'not_observed') parts.push({ label: '实际后果', text: '当前来源未记录实际后果。' })
   const causes = data?.triggerSummary?.map(plainTitle).filter((text): text is string => !!text)
   const conditions = causes?.length ? causes : eventDefinitionNotes(data?.trigger?.raw, 'condition')
   if (conditions.length) parts.push({ label: '定义的触发条件', text: conditions.join('\n') })

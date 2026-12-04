@@ -15,25 +15,32 @@ function failure(reason, details) {
   return Object.assign(new Error(reason), { reason, details });
 }
 
-function childEnv(nodes, hook, modulePath) {
+function limitEnvironment(pkg, nodes, { fontBytes, controls, indexLookups } = {}) {
   const env = { ...process.env };
   delete env.HOI4_BRIDGE_TOKEN;
-  if (nodes) {
-    env.NODE_OPTIONS = [env.NODE_OPTIONS, '--import=' + hook].filter(Boolean).join(' ');
-    env.AGENT_GRAPH_MODULE_URL = pathToFileURL(modulePath).href;
-    env.AGENT_FULL_GRAPH_NODES = nodes;
+  for (const [limit, file, urlVar, limitVar] of [
+    [nodes, 'gui/inspection-artifact.js', 'AGENT_GRAPH_MODULE_URL', 'AGENT_FULL_GRAPH_NODES'],
+    [fontBytes, 'gui/limits.js', 'AGENT_FONT_MODULE_URL', 'AGENT_FONT_MAX_BYTES'],
+    [controls, 'core/condition-schema.js', 'AGENT_CONTROLS_MODULE_URL', 'AGENT_MAX_CONTROLS'],
+  ]) {
+    if (!limit) continue;
+    const modulePath = path.join(pkg, 'dist/hoi4_agent_tools', file);
+    if (!fs.existsSync(modulePath)) throw failure('agent_tools_limit_hook_failed', { module: file });
+    env[urlVar] = pathToFileURL(modulePath).href;
+    env[limitVar] = String(limit);
   }
+  if (indexLookups) env.AGENT_LOOKUP_MODULE_URL = pathToFileURL(path.join(pkg, 'dist/hoi4_agent_tools/gui/scenario-generator.js')).href;
   return env;
 }
 
-function session(pkg, config, nodes) {
-  const modulePath = path.join(pkg, 'dist/hoi4_agent_tools/gui/inspection-artifact.js');
-  if (nodes && !fs.existsSync(modulePath)) throw failure('agent_tools_limit_hook_failed');
+function session(pkg, config, nodes, limits) {
   const hook = pathToFileURL(path.join(__dirname, 'register.mjs')).href;
+  const env = limitEnvironment(pkg, nodes, limits);
+  if (nodes || limits) env.NODE_OPTIONS = [env.NODE_OPTIONS, '--import=' + hook].filter(Boolean).join(' ');
   const child = spawn(process.execPath, [...process.execArgv, path.join(pkg, 'dist/bin/stdio.js'), '--config', config], {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: childEnv(nodes, hook, modulePath),
+    env,
   });
   let nextId = 1;
   let ended = null;
@@ -49,7 +56,7 @@ function session(pkg, config, nodes) {
   let recentStderr = '';
   child.stderr.on('data', (chunk) => {
     recentStderr = (recentStderr + chunk).slice(-4096);
-    hookFailed ||= Boolean(nodes && (recentStderr.includes('agent_tools_limit_hook_failed') || recentStderr.includes(modulePath)));
+    hookFailed ||= recentStderr.includes('agent_tools_limit_hook_failed');
   });
   child.stdin.on('error', () => {}); // 子进程关闭时统一由 close 报错。
   child.on('error', () => stop(failure('agent_tools_could_not_start')));
@@ -194,7 +201,7 @@ async function main() {
   }
 }
 
-module.exports = { session, readArtifact, failure };
+module.exports = { session, readArtifact, failure, limitEnvironment };
 
 if (require.main === module) main().catch((error) => {
   console.log(JSON.stringify({

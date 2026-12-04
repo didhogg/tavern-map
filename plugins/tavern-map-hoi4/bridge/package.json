@@ -1,6 +1,6 @@
 {
   "name": "tavern-map-hoi4-bridge-v2",
-  "version": "2.16.0",
+  "version": "2.17.0",
   "private": true,
   "description": "Read-only HOI4 v2 bridge for Tavern Map (Windows agent)",
   "type": "commonjs",
@@ -26,6 +26,7 @@
     "validate-telemetry": "node scripts/telemetry-validate.js",
     "validate-intervals": "node scripts/intervals-validate.js",
     "validate-save-diff": "node scripts/save-diff-validate.js",
+    "validate-save-events": "node scripts/save-events-validate.js",
     "validate-history": "node scripts/history-validate.js",
     "validate-playset": "node scripts/playset-validate.js",
     "migrate-readings": "node scripts/migrate-readings-intervals.js"

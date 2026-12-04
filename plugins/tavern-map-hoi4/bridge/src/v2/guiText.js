@@ -94,11 +94,12 @@ function formatNumber(raw, format) {
   return sign + positive + value + unit + suffix;
 }
 
-function fillText(template, tokens, lookup, read) {
+function fillText(template, tokens, lookup, read, readScripted) {
   const source = cleanText(expandText(template, lookup));
   const unresolved = [];
   let index = 0;
   let filled = 0;
+  let scriptedFilled = 0;
   const text = source.replace(DISPLAY_TOKEN, (raw) => {
     if (raw === '$$') return '$';
     const token = tokens[index++];
@@ -111,11 +112,20 @@ function fillText(template, tokens, lookup, read) {
         return value;
       }
       reason = result.reason || 'not_numeric';
+    } else if (reason === 'scripted_unresolved' && readScripted && /^\[[\w.:-]+\]$/.test(raw)) {
+      const result = readScripted(token.expression);
+      if (typeof result.value === 'string' && !result.value.match(DISPLAY_TOKEN)) {
+        filled += 1;
+        scriptedFilled += 1;
+        return cleanText(result.value);
+      }
+      reason = result.reason || reason;
     }
     unresolved.push({ ...token, raw, reason });
     return raw;
   }).trim();
-  return { text, status: unresolved.length ? (filled ? 'partial' : 'unresolved') : tokens.length ? 'filled' : 'static', unresolved };
+  return { text, status: unresolved.length ? (filled ? 'partial' : 'unresolved') : tokens.length ? 'filled' : 'static', unresolved,
+    ...(scriptedFilled ? { scriptedFilled } : {}) };
 }
 
 module.exports = { cleanText, expandText, textTokens, labelText, fillText, formatNumber };

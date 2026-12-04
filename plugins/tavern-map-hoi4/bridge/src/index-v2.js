@@ -48,6 +48,7 @@ function main() {
       bridge.mapBuilder?.cancel('shutdown');
       bridge.mapLocator.reset();
       bridge.warmJobs.clear();
+      bridge.authorObservations?.stop();
       bridge.changeReader?.stop();
       if (bridge.db) bridge.db.close();
     } catch {

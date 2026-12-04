@@ -6,7 +6,7 @@ export type Directory = {
   country?: string
   includeGlobal?: boolean
 }
-export type Comparison = { fromRevision: number; toRevision: number; fromTime?: string | null; toTime?: string | null }
+export type Comparison = { fromRevision: number; toRevision: number; fromTime?: string | null; toTime?: string | null; origin?: 'existing_pair' }
 export type SelectionRule = {
   tab: 'data' | 'broadcast'; ids: string[]; category?: string; semanticRevision?: string
   gameGroup?: string; groupName?: string; ancestors?: string[]; tier?: string; field?: string
