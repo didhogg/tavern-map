@@ -105,22 +105,27 @@ export function readingValue(row: Reading, names: Names): string {
   if (row.presentation?.panelRow) return row.value.text ?? '未取得读数'
   const unit = displayUnit(row.presentation?.unit ?? labelField(row.fieldId, names, row.keyRaw).unit)
   const text = visibleScalar(row.fieldId, row.value.text, row.value.type, names)
-  return text !== undefined ? text + (unit ? ' ' + unit : '') : statuses[row.value.status] ?? '未取得可读值'
+  if (text !== undefined) return text + (unit ? ' ' + unit : '')
+  if (row.presentation?.rawSave && row.value.text != null) return row.value.text
+  return statuses[row.value.status] ?? '未取得可读值'
 }
 
 export function readableReading(row: Reading, names: Names): boolean {
   if (row.presentation?.panelRow) return Boolean(row.value.text)
+  if (row.presentation?.rawSave) return true
   return (!!row.presentation?.name || labelField(row.fieldId, names, row.keyRaw).known) &&
     (visibleScalar(row.fieldId, row.value.text, row.value.type, names) !== undefined || row.value.status === 'explicit_empty')
 }
 
-function changeValue(field: string, value: ValueChange | undefined, names: Names): string {
-  return visibleScalar(field, value?.valueText, value?.valueType, names) ?? statuses[value?.status ?? ''] ?? '未取得'
+function changeValue(field: string, value: ValueChange | undefined, names: Names, rawSave?: boolean): string {
+  if (!value) return '未写入'
+  return visibleScalar(field, value.valueText, value.valueType, names) ?? (rawSave ? value.valueText : null) ?? statuses[value.status ?? ''] ?? '未取得'
 }
 
 export function readableChange(row: Broadcast, names: Names): boolean {
   const { fieldId, comparison, old, new: next } = row.payload
   if (row.source === 'game_panel_comparison') return !!old?.valueText && !!next?.valueText
+  if (comparison?.rawSave) return Boolean(fieldId && (old || next))
   return !!fieldId && (!!comparison?.name || labelField(fieldId, names, '').known) &&
     [old, next].some((value) => visibleScalar(fieldId, value?.valueText, value?.valueType, names) !== undefined)
 }
@@ -135,7 +140,7 @@ export function titleOf(row: Broadcast, names: Names): string {
   const suffix = unit ? ' ' + unit : ''
   const delta = comparison?.delta != null && /^[+-]?\d+(?:\.\d+)?$/.test(comparison.delta) ? '（变化量 ' + comparison.delta + suffix + '）' : ''
   return labelSubject(subjectId, names) + ' · ' + (comparison?.name ?? field.name) + '  ' +
-    changeValue(fieldId, old, names) + ' → ' + changeValue(fieldId, next, names) + suffix + delta
+    changeValue(fieldId, old, names, comparison?.rawSave) + ' → ' + changeValue(fieldId, next, names, comparison?.rawSave) + suffix + delta
 }
 
 export function readingLines(row: Reading, names: Names): string[] {
@@ -153,7 +158,7 @@ export function recordParts(row: Broadcast, names: Names): DetailPart[] {
     { text: titleOf(row, names) },
     ...(comparison ? [{ label: comparison.group || '面板变化', text: '比较 ' +
       (comparison.fromTime ?? '存档 ' + comparison.fromRevision) + ' → ' + (comparison.toTime ?? '存档 ' + comparison.toRevision) }] : []),
-    { label: '来源', text: row.source === 'game_panel_comparison' ? '按两份存档分别算出的面板文字。' :
+    { label: '来源', text: row.source === 'game_panel_comparison' ? (comparison?.partial ? '只比较两份存档都能读出的部分。' : '按两份存档分别算出的面板文字。') :
       '两份存档之间的变化，具体原因尚未观测到。' },
   ]
   const data = (row.payload.definition ?? row.definition)?.payload

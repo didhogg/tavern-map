@@ -94,14 +94,19 @@ function formatNumber(raw, format) {
   return sign + positive + value + unit + suffix;
 }
 
-function fillText(template, tokens, lookup, read, readScripted) {
+function fillText(template, tokens, lookup, read, readScripted, capture = false) {
   const source = cleanText(expandText(template, lookup));
   const unresolved = [];
+  const slots = [];
   let index = 0;
   let filled = 0;
   let scriptedFilled = 0;
-  const text = source.replace(DISPLAY_TOKEN, (raw) => {
-    if (raw === '$$') return '$';
+  const text = source.replace(DISPLAY_TOKEN, (raw, inner, missingKey, offset) => {
+    const render = (value, comparable = false, fieldId, subjectId) => {
+      if (capture) slots.push({ raw, offset, value, comparable, fieldId, subjectId });
+      return value;
+    };
+    if (raw === '$$') return render('$', true);
     const token = tokens[index++];
     let reason = token?.status || 'scripted_unresolved';
     if (token?.status === 'resolved') {
@@ -109,7 +114,7 @@ function fillText(template, tokens, lookup, read, readScripted) {
       const value = result.value == null ? null : formatNumber(result.value, token.format);
       if (value != null) {
         filled += 1;
-        return value;
+        return render(value, true, token.fieldId, token.subjectId);
       }
       reason = result.reason || 'not_numeric';
     } else if (reason === 'scripted_unresolved' && readScripted && /^\[[\w.:-]+\]$/.test(raw)) {
@@ -117,15 +122,39 @@ function fillText(template, tokens, lookup, read, readScripted) {
       if (typeof result.value === 'string' && !result.value.match(DISPLAY_TOKEN)) {
         filled += 1;
         scriptedFilled += 1;
-        return cleanText(result.value);
+        return render(cleanText(result.value), true);
       }
       reason = result.reason || reason;
     }
     unresolved.push({ ...token, raw, reason });
-    return raw;
+    return render(raw);
   }).trim();
   return { text, status: unresolved.length ? (filled ? 'partial' : 'unresolved') : tokens.length ? 'filled' : 'static', unresolved,
-    ...(scriptedFilled ? { scriptedFilled } : {}) };
+    ...(scriptedFilled ? { scriptedFilled } : {}), ...(capture ? { source, slots } : {}) };
 }
 
-module.exports = { cleanText, expandText, textTokens, labelText, fillText, formatNumber };
+function compareFilledText(before, after, subjectId) {
+  const pending = [before, after].some(end => end?.unresolved.some(slot => slot.reason === 'author_observation_pending'));
+  const uncomparable = { status: pending ? 'pending' : 'unavailable', old: null, new: null };
+  if (!before?.slots || !after?.slots || before.source !== after.source || before.slots.length !== after.slots.length) return uncomparable;
+  const shared = before.slots.map((slot, index) => slot.comparable && after.slots[index].comparable);
+  if (!shared.some((usable, index) => usable && before.slots[index].raw !== '$$')) return uncomparable;
+  const render = ({ source, slots }) => {
+    let end = 0;
+    const segments = slots.map((slot, index) => {
+      const prefix = source.slice(end, slot.offset);
+      end = slot.offset + slot.raw.length;
+      return prefix + (shared[index] ? slot.value : '〔未取得可比读数〕');
+    });
+    return (segments.join('') + source.slice(end)).trim();
+  };
+  const old = render(before);
+  const next = render(after);
+  const changedFields = [...new Set(after.slots.flatMap((slot, index) =>
+    shared[index] && slot.fieldId && (!slot.subjectId || slot.subjectId === subjectId) && slot.value !== before.slots[index].value
+      ? [slot.fieldId] : []))];
+  return { status: old !== next ? 'modified' : shared.every(Boolean) ? 'unchanged' : uncomparable.status,
+    old, new: next, changedFields, partial: !shared.every(Boolean), ...(pending ? { pending: true } : {}) };
+}
+
+module.exports = { cleanText, expandText, textTokens, labelText, fillText, formatNumber, compareFilledText };

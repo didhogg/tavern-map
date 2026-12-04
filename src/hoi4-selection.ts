@@ -11,6 +11,7 @@ export type SelectionRule = {
   tab: 'data' | 'broadcast'; ids: string[]; category?: string; semanticRevision?: string
   gameGroup?: string; groupName?: string; ancestors?: string[]; tier?: string; field?: string
   saveSection?: string
+  dataSource?: 'panel' | 'save'
   comparison?: Comparison; directory?: Directory; via?: Directory; panelSearch?: string; viaPanelSearch?: string
   panelList?: boolean; direct?: boolean; recordId?: string; throughSeq?: number; sequence?: number
 }
@@ -45,6 +46,7 @@ export function covers(outer: SelectionRule, inner: SelectionRule): boolean {
             (id === 'global' && outer.directory!.includeGlobal)))) return false
   } else if (outer.ids.length && (!inner.ids.length || inner.ids.some((id) => !outer.ids.includes(id)))) return false
   if (outer.panelSearch && outer.panelSearch !== (inner.panelSearch ?? inner.viaPanelSearch)) return false
+  if (outer.dataSource && outer.dataSource !== inner.dataSource) return false
   if (outer.gameGroup && outer.gameGroup !== inner.gameGroup &&
       (outer.direct || !inner.ancestors?.includes(outer.gameGroup))) return false
   if (outer.direct && (!inner.direct || outer.gameGroup !== inner.gameGroup)) return false

@@ -53,6 +53,80 @@ test('panel catalogue includes confirmed empty panels and keeps readable unconfi
   assert.deepEqual(await panel.readGroups(target, signal, undefined, 'parent'), groups.slice(0, 3))
 })
 
+test('country details reach both game panels and all pages of raw save groups with an independent checkbox scope', async () => {
+  const point = { streamId: 'fixture', revision: 2, semanticRevision: 'sem-fixture' }
+  const target = { subjectId: 'country:ABC' }
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), { point, tab: 'data',
+    status: { coverage: { semanticGroups: { panelTree: true } } },
+    api: { async *pages(_path, query) {
+      if (query.source === 'save') {
+        yield { items: [{ groupId: 'save:country.variable', readings: { saveSection: 'country.variable' } }] }
+        yield { items: [{ groupId: 'save:country.capital', readings: { saveSection: 'country.capital' } }] }
+      } else if (query.source === 'engine') yield { items: [{ groupId: 'engine:overview' }] }
+      else yield { items: [{ groupId: 'group:root', availability: { applicable: true, listing: 'available' } }] }
+    } },
+  })
+  const lookup = async (source) => {
+    const ids = []
+    for await (const page of panel.panelPages(target.subjectId, point, signal, undefined, undefined, true, source))
+      ids.push(...page.map(group => group.groupId))
+    return ids
+  }
+  assert.deepEqual(await lookup(), ['group:root', 'engine:overview', 'save:country.variable', 'save:country.capital'])
+  assert.deepEqual(await lookup('save'), ['save:country.variable', 'save:country.capital'])
+  assert.deepEqual(await lookup('panel'), ['group:root', 'engine:overview'])
+})
+
+test('a changed game row keeps its parent and does not repeat a change already shown by the row', async () => {
+  const point = { streamId: 'fixture', revision: 2, semanticRevision: 'sem-fixture' }
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), { point,
+    status: { coverage: { semanticGroups: { panelTree: true, panelRowComparison: true } } },
+    api: { async *pages(path, query) {
+      assert.equal(path, '/v2/semantics')
+      assert.equal(query.compareFromRevision, 1)
+      assert.equal(query.snapshotRevision, 2)
+      yield { items: [{ groupId: 'group:root', bindingId: 'binding:tip', parentBindingId: 'binding:row', displayName: '提示',
+        fieldIds: ['country.variable.example'], comparison: { status: 'modified', old: '2', new: '3', partial: true,
+          changedFields: ['country.variable.example'] } }] }
+    } },
+  })
+  const rule = { tab: 'broadcast', category: 'diff', ids: ['country:ABC'], semanticRevision: point.semanticRevision,
+    gameGroup: 'group:root', tier: 'extended', comparison: { fromRevision: 1, toRevision: 2 } }
+  const rows = []
+  for await (const page of panel.semanticItems(rule, point, signal)) rows.push(...page.entries)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].payload.comparison.parentBindingId, 'binding:row')
+  assert.equal(rows[0].payload.comparison.partial, true)
+})
+
+test('an archived comparison retains the exact field change under the author row', async () => {
+  const point = { streamId: 'fixture', revision: 2, semanticRevision: 'sem-fixture' }
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), { point, names,
+    status: { coverage: { semanticGroups: { panelTree: true, panelRowComparison: true } } },
+    api: { async *pages(path) {
+      const field = 'country.variable.example'
+      if (path === '/v2/semantics') yield { items: [{
+        bindingId: 'binding:row', groupId: 'group:root', displayName: '经费', fieldIds: [field], tier: 'main',
+        comparison: { status: 'unavailable', old: null, new: null },
+      }] }
+      else {
+        assert.equal(path, '/v2/changes')
+        yield { items: [{ changeId: 'archived-change', subjectId: 'country:ABC', fieldId: field,
+          old: { text: '0.17824', type: 'decimal' }, new: { text: '0.1794', type: 'decimal' }, delta: '+0.00116',
+          evidence: { fromRevision: 1, toRevision: 2 } }] }
+      }
+    } },
+  })
+  const rule = { tab: 'broadcast', category: 'diff', ids: ['country:ABC'], semanticRevision: point.semanticRevision,
+    gameGroup: 'group:root', tier: 'main', comparison: { fromRevision: 1, toRevision: 2 } }
+  const rows = []
+  for await (const page of panel.semanticItems(rule, point, signal)) rows.push(...page.entries)
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].payload.comparison.bindingId, 'binding:row')
+  assert.equal(rows[0].payload.comparison.name, '经费')
+  assert.equal(rows[0].payload.new.valueText, '0.1794')
+})
+
 test('object pagination replaces the page, reuses earlier pages and keeps reading through empty source pages', async () => {
   const requests = []
   const data = new Map([[undefined, { objects: [{ subjectId: 'country:A' }], next: 'empty' }],

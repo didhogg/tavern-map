@@ -31,6 +31,7 @@ type Chat = { binding: string; location: Subject | null; enabled: boolean; picks
   useAuto?: boolean; pausedAuto?: QuerySelection[] }
 type Item = Reading | Broadcast
 type List = { entries: Item[]; next?: string; through: number; loaded?: number; oldest?: number; total?: number; done: boolean
+  previousPages?: (string | undefined)[]; cursor?: string
   pendingPanelRows?: number; unavailablePanelRows?: number; missingEndpoint?: boolean }
 type PanelBlock = { children: SemanticGroup[]; main: List; extended: List }
 type Host = {
@@ -977,6 +978,7 @@ export class Hoi4Panel {
       via: this.directory(), viaPanelSearch: this.groupFilter || undefined,
       gameGroup: groupId, groupName: groupItem ? panelTitle(groupItem) : undefined,
       saveSection: groupItem?.readings?.saveSection,
+      dataSource: groupItem ? (groupItem.readings?.saveSection ? 'save' : 'panel') : undefined,
       ancestors: groupId ? this.ancestors(groupId) : undefined,
       tier: category === 'log' ? undefined : 'main', ...detail }
   }
@@ -998,28 +1000,28 @@ export class Hoi4Panel {
   }
 
   private async *panelPages(id: string, point: Point, signal: AbortSignal, query?: string, parent?: string,
-    includeEngine = this.tab === 'data' || (this.category === 'diff' && !!this.status?.coverage.semanticGroups?.panelTree)): AsyncGenerator<SemanticGroup[]> {
+    includeEngine = this.tab === 'data' || (this.category === 'diff' && !!this.status?.coverage.semanticGroups?.panelTree),
+    dataSource?: SelectionRule['dataSource']): AsyncGenerator<SemanticGroup[]> {
     if (parent?.startsWith('save:') || parent?.startsWith('engine:')) return
     const shared = this.status?.coverage.sharedSource
     const incomplete = shared && (!shared.definitions?.complete || this.status?.coverage.semanticGroups?.status !== 'available')
-    const source = !parent && (id === 'global' || incomplete) ? 'save' : undefined
-    let found = false
-    for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { ...this.semanticQuery(point),
-      kind: 'group', ...(source === 'save' ? scopedQuery([id]) : { subjectId: id }), parentGroupId: parent, tier: parent || query ? undefined : 'main',
-      source, q: query, limit: PAGE }, signal)) {
-      const groups = page.items.filter((group) => group.availability?.applicable !== false &&
-        (parent || !group.availability?.listing || group.availability.listing === 'available' ||
-          (query && group.availability.observed)))
-      found ||= groups.length > 0
-      yield groups
-    }
-    if (!parent && !source && !found && regionPartition(id) && this.status?.coverage.semanticGroups?.panelTree) {
+    if (dataSource !== 'save' && (parent || (id !== 'global' && !incomplete))) {
       for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { ...this.semanticQuery(point),
-        kind: 'group', ...scopedQuery([id]), source: 'save', q: query, limit: PAGE }, signal)) yield page.items
+        kind: 'group', subjectId: id, parentGroupId: parent, tier: parent ? undefined : 'main',
+        q: query, limit: PAGE }, signal)) {
+        yield page.items.filter((group) => group.availability?.applicable !== false &&
+          (parent || !group.availability?.listing || group.availability.listing === 'available' ||
+            (query && (group.availability.observed || group.availability.observedInSubgroups))))
+      }
     }
-    if (!parent && includeEngine && id.startsWith('country:') && point.revision != null) {
+    if (!parent && dataSource !== 'save' && includeEngine && id.startsWith('country:') && point.revision != null) {
       for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { streamId: point.streamId,
         snapshotRevision: point.revision, kind: 'group', source: 'engine', subjectId: id, q: query, limit: PAGE }, signal)) yield page.items
+    }
+    if (!parent && dataSource !== 'panel' && (id === 'global' || incomplete || dataSource === 'save' ||
+        (point.revision != null && this.status?.coverage.semanticGroups?.panelTree))) {
+      for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { ...this.semanticQuery(point),
+        kind: 'group', ...scopedQuery([id]), source: 'save', q: query, limit: PAGE }, signal)) yield page.items
     }
   }
 
@@ -1174,7 +1176,7 @@ export class Hoi4Panel {
     this.selectedWindow = this.windows.at(-1)
   }
 
-  private async *semanticItems(rule: QuerySelection, point: Point, signal: AbortSignal): AsyncGenerator<{ entries: Item[]; next?: string
+  private async *semanticItems(rule: QuerySelection, point: Point, signal: AbortSignal, cursor?: string): AsyncGenerator<{ entries: Item[]; next?: string
     pendingPanelRows?: number; unavailablePanelRows?: number; missingEndpoint?: boolean }> {
     const api = this.api!
     if (rule.semanticRevision !== point.semanticRevision) return
@@ -1220,25 +1222,30 @@ export class Hoi4Panel {
       return
     }
     const query: Query = { ...this.semanticQuery(point), ...scope, groupId: saveSection ? undefined : rule.gameGroup,
-      saveSection, fieldId: rule.field, limit: PAGE }
+      saveSection, fieldId: rule.field, limit: PAGE, cursor }
     const bindings = new Map<string, { binding: SemanticBinding; name: string }>()
-    if (!saveSection && !engine) for await (const page of api.pages<SemanticBinding>('/v2/semantics', { ...this.semanticQuery(point), kind: 'binding',
-      groupId: rule.gameGroup, fieldId: rule.field, subjectId: rule.ids.length === 1 ? rule.ids[0] : undefined, limit: PAGE }, signal)) {
-      for (const binding of page.items) {
-        const name = bindingTitle(binding)
-        if (!name) continue
-        for (const id of binding.fieldIds) {
-          const previous = bindings.get(id)?.binding
-          if (!previous || (previous.tier !== 'main' && binding.tier === 'main') ||
-              (previous.tier === binding.tier && binding.groupId === rule.gameGroup)) bindings.set(id, { binding, name })
-        }
+    const compareRows = rule.gameGroup?.startsWith('group:') && rule.ids.length === 1 && this.status?.coverage.semanticGroups?.panelTree
+    const unifiedComparison = compareRows && this.status?.coverage.semanticGroups?.panelRowComparison
+    const coveredFields = new Set<string>()
+    const remember = (binding: SemanticBinding) => {
+      if (rule.direct && binding.groupId !== rule.gameGroup) return
+      const name = bindingTitle(binding)
+      if (!name) return
+      for (const id of binding.fieldIds) {
+        const previous = bindings.get(id)?.binding
+        if (!previous || (previous.tier !== 'main' && binding.tier === 'main') ||
+            (previous.tier === binding.tier && binding.groupId === rule.gameGroup)) bindings.set(id, { binding, name })
       }
     }
+    if (!saveSection && !engine && !unifiedComparison) for await (const page of api.pages<SemanticBinding>('/v2/semantics', { ...this.semanticQuery(point), kind: 'binding',
+      groupId: rule.gameGroup, fieldId: rule.field, subjectId: rule.ids.length === 1 ? rule.ids[0] : undefined, limit: PAGE }, signal)) {
+      for (const binding of page.items) remember(binding)
+    }
     const presentation = (fieldId: string) => {
-      // 存档分组与它自己的字段同名时，可用分组名。子字段仍须有自己的已知名称。
-      if (saveSection === fieldId && rule.groupName) {
+      if (saveSection) {
         const field = labelField(fieldId, this.names, '')
-        return { name: field.known ? field.name : rule.groupName, group: rule.groupName, unit: field.unit }
+        const key = fieldId === saveSection ? rule.groupName ?? fieldId : fieldId.slice(saveSection.length).replace(/^\./, '')
+        return { name: field.known ? field.name : key, group: rule.groupName ?? '', unit: field.unit, rawSave: true }
       }
       const found = bindings.get(fieldId)
       if (!found || (rule.tier && rule.tier !== found.binding.tier) ||
@@ -1261,7 +1268,7 @@ export class Hoi4Panel {
     }
     if (!rule.comparison) return
     const { fromRevision, toRevision, fromTime, toTime } = rule.comparison
-    if (rule.gameGroup?.startsWith('group:') && rule.ids.length === 1 && this.status?.coverage.semanticGroups?.panelTree) {
+    if (compareRows) {
       const subjectId = rule.ids[0]
       for await (const page of api.pages<SemanticBinding>('/v2/semantics', { ...this.semanticQuery(point), snapshotRevision: toRevision,
         compareFromRevision: fromRevision, kind: 'binding', groupId: rule.gameGroup, fieldId: rule.field, subjectId, tier: rule.tier, limit: PAGE }, signal)) {
@@ -1269,24 +1276,28 @@ export class Hoi4Panel {
         let pendingPanelRows = 0
         let unavailablePanelRows = 0
         for (const binding of page.items) {
+          if (unifiedComparison) remember(binding)
           const change = binding.comparison
           if (!change || (rule.direct && binding.groupId !== rule.gameGroup)) continue
-          if (change.status === 'pending') pendingPanelRows += 1
+          if (change.pending || change.status === 'pending') pendingPanelRows += 1
           if (change.status === 'unavailable') unavailablePanelRows += 1
           if (change.status !== 'modified') continue
+          for (const field of change.changedFields ?? []) coveredFields.add(field)
           entries.push({ recordId: JSON.stringify([subjectId, binding.bindingId, fromRevision, toRevision]), seq: 0,
             category: 'diff', kind: 'field_change', title: '', source: 'game_panel_comparison', gameTime: toTime ?? null,
             observedAt: '', payload: { subjectId, old: { valueText: change.old }, new: { valueText: change.new },
-              comparison: { fromRevision, toRevision, fromTime, toTime, group: rule.groupName,
+              comparison: { fromRevision, toRevision, fromTime, toTime, group: rule.groupName, partial: change.partial,
                 bindingId: binding.bindingId, parentBindingId: binding.parentBindingId } } })
         }
         yield { entries, pendingPanelRows, unavailablePanelRows, next: page.nextCursor ?? undefined }
       }
+      if (unifiedComparison && (!bindings.size || [...bindings.keys()].every(field => coveredFields.has(field)))) return
     }
     delete query.snapshotRevision
     for await (const page of api.pages<SemanticChange>('/v2/changes', { ...query, fromRevision, toRevision }, signal)) {
       if (saveSection) await this.fieldsFor(page.items, point, signal, saveSection)
       const entries = page.items.flatMap((item): Broadcast[] => {
+        if (coveredFields.has(item.fieldId)) return []
         const view = engine ? { name: item.displayName ?? item.fieldId, group: rule.groupName ?? '' } : presentation(item.fieldId)
         if (!view && ((!saveSection && rule.gameGroup) || !labelField(item.fieldId, this.names, '').known)) return []
         const convert = (value: SemanticChange['old']) => value ? { ...value, valueText: value.text, valueJson: value.json, valueType: value.type } : undefined
@@ -1300,7 +1311,7 @@ export class Hoi4Panel {
     }
   }
 
-  private async readList(rule: SelectionRule, signal: AbortSignal, limit?: number): Promise<List> {
+  private async readList(rule: SelectionRule, signal: AbortSignal, limit?: number, cursor?: string): Promise<List> {
     const point = this.point!
     if (rule.category === 'log' && limit !== undefined) {
       const entries = await this.recentEvents(rule, point, limit, signal)
@@ -1311,7 +1322,7 @@ export class Hoi4Panel {
     let pendingPanelRows = 0
     let unavailablePanelRows = 0
     let missingEndpoint = false
-    for await (const page of this.semanticItems(rule, point, signal)) {
+    for await (const page of this.semanticItems(rule, point, signal, cursor)) {
       entries.push(...page.entries)
       pendingPanelRows += page.pendingPanelRows ?? 0
       unavailablePanelRows += page.unavailablePanelRows ?? 0
@@ -1364,7 +1375,7 @@ export class Hoi4Panel {
       for (const [id, block] of byGroup) this.blocks.set(id, block)
       return
     }
-    const limit = this.tab === 'broadcast' ? this.retained(group.groupId) : undefined
+    const limit = this.tab === 'broadcast' ? this.retained(group.groupId) : main.saveSection ? PAGE : undefined
     const [mainRows, extendedRows, children] = await Promise.all([
       this.readList(main, signal, limit), this.readList(extended, signal, limit),
       this.readGroups(directory, signal, undefined, group.groupId),
@@ -1751,7 +1762,7 @@ export class Hoi4Panel {
       exclude: chat.exclude.filter((id) => !ids.has(id)) })
   }
 
-  private async *inventory(rule: SelectionRule, point: Point, signal: AbortSignal): AsyncGenerator<Item> {
+  private async *inventory(rule: QuerySelection, point: Point, signal: AbortSignal): AsyncGenerator<Item> {
     if (rule.directory && !rule.ids.length) {
       const seen = new Set<string>()
       if (rule.directory.includeGlobal) yield* this.inventory({ ...rule, directory: undefined, ids: ['global'] }, point, signal)
@@ -1774,9 +1785,11 @@ export class Hoi4Panel {
         ids = found
       }
       for (const id of ids) for await (const page of this.panelPages(id, point, signal, rule.panelSearch, undefined,
-        rule.tab === 'data' || (rule.category === 'diff' && !!this.status?.coverage.semanticGroups?.panelTree)))
+        rule.tab === 'data' || (rule.category === 'diff' && !!this.status?.coverage.semanticGroups?.panelTree),
+        rule.dataSource ?? (rule.mapped && id.startsWith('country:') ? 'panel' : undefined)))
         for (const group of page) yield* this.inventory({ ...rule, ids: [id], panelList: false, gameGroup: group.groupId,
-          groupName: panelTitle(group), saveSection: group.readings?.saveSection }, point, signal)
+          groupName: panelTitle(group), saveSection: group.readings?.saveSection,
+          dataSource: group.readings?.saveSection ? 'save' : 'panel' }, point, signal)
       return
     }
     if (rule.recordId && rule.category === 'log') {
@@ -2145,6 +2158,33 @@ export class Hoi4Panel {
         const group = this.activeGroup()
         if (group) this.blocks.delete(group.groupId)
         await this.loadSemantic()
+        return
+      }
+      case 'save-section-next':
+      case 'save-section-prev': {
+        const group = this.activeGroup()
+        const target = this.target()
+        if (this.tab !== 'data' || !group?.readings?.saveSection || !target || this.pending) return
+        const block = this.blocks.get(group.groupId)
+        const rule = this.semanticRule(target, group, { direct: true })
+        if (!block || !rule) return
+        const previousPages = [...(block.main.previousPages ?? [])]
+        let cursor: string | undefined
+        if (action === 'save-section-next') {
+          if (!block.main.next) return
+          previousPages.push(block.main.cursor)
+          cursor = block.main.next
+        } else {
+          if (!previousPages.length) return
+          cursor = previousPages.pop()
+        }
+        const signal = AbortSignal.any([this.viewRequest.signal, AbortSignal.timeout(90_000)])
+        this.pending = true
+        this.closeDetail(false)
+        this.render()
+        try {
+          block.main = { ...await this.readList(rule, signal, PAGE, cursor), previousPages, cursor }
+        } finally { this.pending = false; this.render() }
         return
       }
       case 'broadcast-kind':
@@ -2624,18 +2664,27 @@ export class Hoi4Panel {
 
   private panelDirectory(target: Subject): string {
     const search = this.groupFilter || undefined
-    const rule = this.semanticRule(target, undefined, { panelList: true, panelSearch: search })
+    const rule = this.semanticRule(target, undefined, { panelList: true, panelSearch: search, dataSource: 'panel' })
+    const raw = this.groups.filter((group) => group.readings?.saveSection)
+    const panels = this.groups.filter((group) => !group.readings?.saveSection)
+    const panelRows = (groups: SemanticGroup[]) => groups.map((group) => {
+      const label = panelTitle(group) ?? '游戏面板'
+      const locator = group.panelTitle === null && group.elementName ? `<small class="tm-hoi-row-note">游戏文件中的窗口 ${esc(group.elementName)}</small>` : ''
+      return `<li class="tm-hoi-row"><div class="tm-hoi-row-line">
+        ${this.semanticCheck('panel:' + group.groupId, this.semanticRule(target, group), '勾选 ' + label)}
+        <button type="button" class="tm-hoi-row-title tm-hoi-navigate" data-hv-action="semantic-group" data-id="${esc(group.groupId)}">${esc(label)}</button>
+        ${group.availability?.listing === 'unconfirmed' ? '<small>游戏适用范围待核实</small>' : ''}
+        </div>${locator}</li>`
+    }).join('')
+    const rawRule = this.semanticRule(target, undefined, { panelList: true, panelSearch: search, dataSource: 'save' })
     return `<div class="tm-hoi-search"><input type="search" data-hv-setting="group-search" aria-label="按游戏面板名查找"
       placeholder="按游戏面板名查找" value="${esc(this.groupSearch)}">${button('group-search', '搜索', '', this.pending)}</div>
-      ${this.groups.length ? this.selectAll('panels', rule, '全选当前面板列表') : ''}
-      <ul class="tm-hoi-list">${this.groups.map((group) => {
-        const label = panelTitle(group) ?? '游戏面板'
-        return `<li class="tm-hoi-row"><div class="tm-hoi-row-line">
-          ${this.semanticCheck('panel:' + group.groupId, this.semanticRule(target, group), '勾选 ' + label)}
-          <button type="button" class="tm-hoi-row-title tm-hoi-navigate" data-hv-action="semantic-group" data-id="${esc(group.groupId)}">${esc(label)}</button>
-          ${group.availability?.listing === 'unconfirmed' ? '<small>游戏适用范围待核实</small>' : ''}
-          </div></li>`
-      }).join('')}</ul>
+      ${raw.length ? `<details class="tm-hoi-fold-section"${search || !panels.length ? ' open' : ''}><summary>存档原始栏目</summary>
+        ${this.selectAll('save-sections', rawRule, '全选存档原始栏目')}<ul class="tm-hoi-list">${panelRows(raw)}</ul></details>` : ''}
+      ${panels.length ? this.selectAll('panels', rule, '全选当前面板列表') : ''}
+      <ul class="tm-hoi-list">${panelRows(panels.filter(group => group.panelTitle !== null))}</ul>
+      ${panels.some(group => group.panelTitle === null) ? `<details class="tm-hoi-fold-section"${search ? ' open' : ''}>
+        <summary>有数据、标题待核实的游戏窗口</summary><ul class="tm-hoi-list">${panelRows(panels.filter(group => group.panelTitle === null))}</ul></details>` : ''}
       ${!this.groups.length && !this.pending ? '<p class="tm-hoi-empty">当前范围没有找到适用的游戏面板。</p>' : ''}`
   }
 
@@ -2668,10 +2717,13 @@ export class Hoi4Panel {
     return `${this.tab === 'broadcast' ? this.retentionInput(id) : ''}
       ${block.main.missingEndpoint ? '<p class="tm-hoi-empty">有一端没有取得这份面板报告，无法比较。</p>' : ''}
       ${pendingRows ? `<p class="tm-hoi-row-note">${pendingRows} 行动态文字在后台核对。${root ? button('retry-panel', '刷新面板') : ''}</p>` : ''}
-      ${unavailableRows ? `<p class="tm-hoi-row-note">${unavailableRows} 行动态文字缺少可比读数。</p>` : ''}
+      ${unavailableRows ? `<p class="tm-hoi-row-note">${unavailableRows} 行缺少可按面板格式比较的内容。存档能算出的字段变化仍会列出。</p>` : ''}
       ${root && block.main.entries.length ? '<h4 class="tm-hoi-section-title">总览</h4>' : ''}
       <ul class="tm-hoi-list">${block.main.entries.map((row) => this.itemHtml(row, main,
         bindingIds(row).flatMap((id) => hints.get(id) ?? []), advanced)).join('')}</ul>
+      ${main?.saveSection && this.tab === 'data' && (block.main.previousPages?.length || block.main.next) ? `<div class="tm-hoi-line">
+        ${button('save-section-prev', '上一页', '', this.pending || !block.main.previousPages?.length)}
+        ${button('save-section-next', '下一页', '', this.pending || !block.main.next)}</div>` : ''}
       ${block.children.length ? `<ul class="tm-hoi-list">${block.children.map((child) => {
           const open = this.childOpen(child, this.activeGroup()?.groupId)
           const first = this.blocks.get(child.groupId)?.main.entries[0]
