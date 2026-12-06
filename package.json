@@ -1,6 +1,6 @@
 {
   "name": "tavern-map",
-  "version": "0.16.16",
+  "version": "0.16.17",
   "private": true,
   "type": "module",
   "description": "Standalone SillyTavern map extension: real-world map, nearby places, Wikipedia, prompt injection.",

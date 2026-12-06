@@ -62790,7 +62790,7 @@ var goe = `
           <button type="button" class="tml-tool tml-route-tool" data-action="itinerary" title="规划或查看行程" aria-label="行程">行程</button>
           <button type="button" class="tml-tool tml-history-tool" data-action="undo-pin" title="撤销选中图钉的移动" aria-label="撤销图钉移动" disabled>↶</button>
           <button type="button" class="tml-tool tml-history-tool" data-action="redo-pin" title="重做选中图钉的移动" aria-label="重做图钉移动" disabled>↷</button>
-          <button type="button" class="tml-tool" data-action="locate" title="回到我的位置；未设置时放置" aria-label="回到我的位置">◎ 回到我</button>
+          <button type="button" class="tml-tool" data-action="locate" title="查看我的位置；未设置时放置" aria-controls="tml-position-card">◎ 我的位置</button>
           <button type="button" class="tml-tool" data-action="grid" title="校准地图网格" aria-label="网格校准"># 网格</button>
           <button type="button" class="tml-tool tml-mobile-only" data-action="filters">图层</button>
           <button type="button" class="tml-tool" data-action="zoom-out" aria-label="缩小">−</button>
@@ -62873,6 +62873,10 @@ var goe = `
       <div id="tml-position">
         <section id="tml-position-card" class="tml-position-card" hidden>
           <div id="tml-position-content"></div>
+          <details id="tml-position-regions" open>
+            <summary class="tml-nearby-region-toggle">周围区域</summary>
+            <div id="tml-position-region-list"></div>
+          </details>
           <div id="tml-distance-unit" class="tml-distance-unit">
             <span>距离换算</span>
             <span id="tml-distance-hint" class="tml-distance-unit-hint">先用“# 网格”校准格子</span>
@@ -63106,6 +63110,7 @@ var goe = `
 	positionEl;
 	positionCardEl;
 	positionContentEl;
+	positionRegionListEl;
 	distanceUnitEl;
 	distanceHintEl;
 	distanceFieldsEl;
@@ -63240,9 +63245,13 @@ var goe = `
 			let e = document.createElement("template");
 			e.innerHTML = goe.trim(), document.body.append(e.content);
 		}
-		this.panelEl = document.getElementById(i9), this.canvasEl = document.getElementById("tml-canvas"), this.maplibreEl = document.getElementById("tml-maplibre"), this.viewportEl = document.getElementById("tml-viewport"), this.packageSelectEl = document.getElementById("tml-package"), this.layerPaneEl = document.getElementById("tml-layer-pane"), this.favoritesEl = document.getElementById("tml-favorites"), this.favoriteCountEl = document.getElementById("tml-favorite-count"), this.categoriesEl = document.getElementById("tml-categories"), this.categoryFilterEl = document.getElementById("tml-filter"), this.detailEl = document.getElementById("tml-detail"), this.emptyEl = document.getElementById("tml-empty"), this.searchEl = document.getElementById("tml-search"), this.searchResultsEl = document.getElementById("tml-search-results"), this.visibleCountEl = document.getElementById("tml-visible-count"), this.zoomEl = document.getElementById("tml-zoom"), this.scaleEl = document.getElementById("tml-scale"), this.packageInfoEl = document.getElementById("tml-package-info"), this.attributionEl = document.getElementById("tml-attribution"), this.contextStatusEl = document.getElementById("tml-context-status"), this.contextModalEl = document.getElementById("tml-context"), this.contextTextEl = document.getElementById("tml-context-text"), this.contextTokensEl = document.getElementById("tml-context-tokens"), this.positionEl = document.getElementById("tml-position"), this.positionCardEl = document.getElementById("tml-position-card"), this.positionContentEl = document.getElementById("tml-position-content"), this.distanceUnitEl = document.getElementById("tml-distance-unit"), this.distanceHintEl = document.getElementById("tml-distance-hint"), this.distanceFieldsEl = document.getElementById("tml-distance-fields"), this.distanceAmountEl = document.getElementById("tml-distance-amount"), this.distanceLabelEl = document.getElementById("tml-distance-label"), this.nearbyEl = document.getElementById("tml-nearby"), this.placeBarEl = document.getElementById("tml-place-bar"), this.placeTextEl = document.getElementById("tml-place-text"), this.routeStopsEl = document.getElementById("tml-route-stops"), this.routeShelfEl = document.getElementById("tml-route-shelf"), this.gridPanelEl = document.getElementById("tml-grid-panel"), this.gridDistanceEl = document.getElementById("tml-grid-distance"), this.userStampEl = document.getElementById("tml-user-stamp"), this.gridOriginHandleEl = document.getElementById("tml-grid-origin"), this.gridScaleHandleEl = document.getElementById("tml-grid-scale"), this.gridShowEl = document.getElementById("tml-grid-show"), this.gridCellEl = document.getElementById("tml-grid-cell"), this.gridRangeEl = document.getElementById("tml-grid-range"), this.gridXEl = document.getElementById("tml-grid-x"), this.gridYEl = document.getElementById("tml-grid-y"), this.contextPositionEl = document.getElementById("tml-context-position"), this.contextXEl = document.getElementById("tml-context-x"), this.contextYEl = document.getElementById("tml-context-y"), this.contextInjectEl = document.getElementById("tml-context-inject"), this.contextGridEl = document.getElementById("tml-context-grid");
-		let e = this.positionEl.parentElement;
-		e && e.insertBefore(this.gridPanelEl, this.positionEl), this.headerImageEl = document.getElementById("tml-header-image"), this.headerImageEmptyEl = document.getElementById("tml-header-image-empty"), this.headerImageButtonEl = this.panelEl.querySelector("[data-action=\"image-panel\"]"), this.imagePanelEl = document.getElementById("tml-image-panel"), this.imagePanelBodyEl = document.getElementById("tml-image-panel-body"), this.lightboxEl = document.getElementById("tml-image-lightbox"), this.lightboxImageEl = document.getElementById("tml-lightbox-image"), this.alignBarEl = document.getElementById("tml-align-bar"), this.imageInput = document.createElement("input"), this.imageInput.type = "file", this.imageInput.accept = ".png,.jpg,.jpeg,.webp,.avif,.gif,image/*", this.imageInput.hidden = !0, this.tilesInput = document.createElement("input"), this.tilesInput.type = "file", this.tilesInput.multiple = !0, this.tilesInput.setAttribute("webkitdirectory", ""), this.tilesInput.hidden = !0, this.imagePanelEl.append(this.imageInput, this.tilesInput);
+		this.panelEl = document.getElementById(i9), this.canvasEl = document.getElementById("tml-canvas"), this.maplibreEl = document.getElementById("tml-maplibre"), this.viewportEl = document.getElementById("tml-viewport"), this.packageSelectEl = document.getElementById("tml-package"), this.layerPaneEl = document.getElementById("tml-layer-pane"), this.favoritesEl = document.getElementById("tml-favorites"), this.favoriteCountEl = document.getElementById("tml-favorite-count"), this.categoriesEl = document.getElementById("tml-categories"), this.categoryFilterEl = document.getElementById("tml-filter"), this.detailEl = document.getElementById("tml-detail"), this.emptyEl = document.getElementById("tml-empty"), this.searchEl = document.getElementById("tml-search"), this.searchResultsEl = document.getElementById("tml-search-results"), this.visibleCountEl = document.getElementById("tml-visible-count"), this.zoomEl = document.getElementById("tml-zoom"), this.scaleEl = document.getElementById("tml-scale"), this.packageInfoEl = document.getElementById("tml-package-info"), this.attributionEl = document.getElementById("tml-attribution"), this.contextStatusEl = document.getElementById("tml-context-status"), this.contextModalEl = document.getElementById("tml-context"), this.contextTextEl = document.getElementById("tml-context-text"), this.contextTokensEl = document.getElementById("tml-context-tokens"), this.positionEl = document.getElementById("tml-position"), this.positionCardEl = document.getElementById("tml-position-card"), this.positionContentEl = document.getElementById("tml-position-content"), this.positionRegionListEl = document.getElementById("tml-position-region-list");
+		let e = document.getElementById("tml-position-regions");
+		e.open = this.nearbyRegionsOpen, e.addEventListener("toggle", () => {
+			this.nearbyRegionsOpen = e.open, this.requestDraw();
+		}), this.distanceUnitEl = document.getElementById("tml-distance-unit"), this.distanceHintEl = document.getElementById("tml-distance-hint"), this.distanceFieldsEl = document.getElementById("tml-distance-fields"), this.distanceAmountEl = document.getElementById("tml-distance-amount"), this.distanceLabelEl = document.getElementById("tml-distance-label"), this.nearbyEl = document.getElementById("tml-nearby"), this.placeBarEl = document.getElementById("tml-place-bar"), this.placeTextEl = document.getElementById("tml-place-text"), this.routeStopsEl = document.getElementById("tml-route-stops"), this.routeShelfEl = document.getElementById("tml-route-shelf"), this.gridPanelEl = document.getElementById("tml-grid-panel"), this.gridDistanceEl = document.getElementById("tml-grid-distance"), this.userStampEl = document.getElementById("tml-user-stamp"), this.gridOriginHandleEl = document.getElementById("tml-grid-origin"), this.gridScaleHandleEl = document.getElementById("tml-grid-scale"), this.gridShowEl = document.getElementById("tml-grid-show"), this.gridCellEl = document.getElementById("tml-grid-cell"), this.gridRangeEl = document.getElementById("tml-grid-range"), this.gridXEl = document.getElementById("tml-grid-x"), this.gridYEl = document.getElementById("tml-grid-y"), this.contextPositionEl = document.getElementById("tml-context-position"), this.contextXEl = document.getElementById("tml-context-x"), this.contextYEl = document.getElementById("tml-context-y"), this.contextInjectEl = document.getElementById("tml-context-inject"), this.contextGridEl = document.getElementById("tml-context-grid");
+		let t = this.positionEl.parentElement;
+		t && t.insertBefore(this.gridPanelEl, this.positionEl), this.headerImageEl = document.getElementById("tml-header-image"), this.headerImageEmptyEl = document.getElementById("tml-header-image-empty"), this.headerImageButtonEl = this.panelEl.querySelector("[data-action=\"image-panel\"]"), this.imagePanelEl = document.getElementById("tml-image-panel"), this.imagePanelBodyEl = document.getElementById("tml-image-panel-body"), this.lightboxEl = document.getElementById("tml-image-lightbox"), this.lightboxImageEl = document.getElementById("tml-lightbox-image"), this.alignBarEl = document.getElementById("tml-align-bar"), this.imageInput = document.createElement("input"), this.imageInput.type = "file", this.imageInput.accept = ".png,.jpg,.jpeg,.webp,.avif,.gif,image/*", this.imageInput.hidden = !0, this.tilesInput = document.createElement("input"), this.tilesInput.type = "file", this.tilesInput.multiple = !0, this.tilesInput.setAttribute("webkitdirectory", ""), this.tilesInput.hidden = !0, this.imagePanelEl.append(this.imageInput, this.tilesInput);
 	}
 	bind() {
 		this.panelEl.addEventListener("click", (e) => this.onPanelClick(e)), this.positionContentEl.addEventListener("change", this.onPositionRouteSnap), this.contextModalEl.addEventListener("change", this.onPositionRouteSnap), this.routeShelfEl.addEventListener("click", (e) => this.onRouteShelfClick(e)), this.canvasEl.addEventListener("pointerdown", (e) => this.onPointerDown(e)), this.canvasEl.addEventListener("pointermove", (e) => this.onPointerMove(e)), this.canvasEl.addEventListener("pointerup", (e) => this.onPointerUp(e)), this.canvasEl.addEventListener("pointercancel", (e) => this.onPointerUp(e)), this.canvasEl.addEventListener("wheel", (e) => this.onWheel(e), { passive: !1 }), this.canvasEl.addEventListener("dblclick", (e) => this.onDoubleClick(e)), this.canvasEl.addEventListener("pointerleave", () => {
@@ -63377,7 +63386,10 @@ var goe = `
 				break;
 			}
 			case "locate":
-				this.placingUser ? this.cancelUserPlacement() : this.state.userPosition ? this.centerOnUserPosition() : this.startUserPlacement();
+				this.gridPanelOpen && this.closeGridPanel(), this.positionCardEl.hidden || this.positionCardEl.scrollIntoView({
+					block: "start",
+					inline: "nearest"
+				}), this.placingUser ? this.cancelUserPlacement() : this.state.userPosition ? this.centerOnUserPosition() : this.startUserPlacement();
 				break;
 			case "grid":
 				this.gridPanelOpen ? this.closeGridPanel() : this.openGridPanel();
@@ -66416,7 +66428,7 @@ var goe = `
 		let i = document.createElement("span");
 		i.className = "tml-position-flag", i.textContent = "◎";
 		let a = this.markerById(this.state.atPlaceId), o = document.createElement("strong");
-		o.textContent = "我";
+		o.textContent = "我的位置";
 		let s = document.createElement("span");
 		s.className = "tml-position-value", s.textContent = n ? a ? a.name : this.pointText(n.x, n.y) : "未设置", r.append(i, o, s), t.append(r);
 		let c = document.createElement("label");
@@ -66451,10 +66463,10 @@ var goe = `
 		t.unitValue = Number.isFinite(n) && n > 0 ? n : 1, t.unitLabel = this.distanceLabelEl.value.trim() || "格", this.scheduleGridSave(), this.updateStatus(), this.refreshContext(e);
 	}
 	renderNearby() {
-		if (!this.nearbyEl) return;
+		if (this.renderNearbyRegions(), !this.nearbyEl) return;
 		this.nearbyEl.replaceChildren();
 		let e = this.state.context, t = e?.nearby ?? [], n = e?.nearbyRoads ?? [];
-		if (this.renderNearbyRegions(), this.nearbyEl.hidden = !this.nearbyEl.childElementCount && t.length === 0 && n.length === 0, t.length === 0 && n.length === 0) return;
+		if (this.nearbyEl.hidden = t.length === 0 && n.length === 0, t.length === 0 && n.length === 0) return;
 		let r = document.createElement("div");
 		r.className = "tml-nearby-head";
 		let i = document.createElement("strong");
@@ -66504,42 +66516,42 @@ var goe = `
 	}
 	renderNearbyRegions() {
 		this.nearbyRegionIds.clear();
-		let e = this.state.userPosition, t = this.pkg?.regions;
-		if (!e || !t?.length) return;
-		let n = this.markerById(this.state.atPlaceId), { adjacent: r, nearby: i } = Jie(t, e, this.nearbyRadiusMapUnits(), this.itineraryYScale(), n ? this.regionForMarker(n) : void 0), a = [...r.map(({ area: e, neighbors: t }) => ({
+		let e = this.positionRegionListEl;
+		e.replaceChildren();
+		let t = this.state.userPosition, n = this.pkg?.regions;
+		if (!n?.some((e) => e.polygons?.length) || !t) {
+			let n = document.createElement("div");
+			n.className = "tml-nearby-meta", n.textContent = t ? "这张地图没有区域边界。" : "先在地图上放置“我”。", e.append(n);
+			return;
+		}
+		let r = this.markerById(this.state.atPlaceId), { adjacent: i, nearby: a } = Jie(n, t, this.nearbyRadiusMapUnits(), this.itineraryYScale(), r ? this.regionForMarker(r) : void 0), o = [...i.map(({ area: e, neighbors: t }) => ({
 			label: `${e.name}的相邻区域`,
 			rows: t
 		})), {
 			label: "半径圈内其他区域",
-			rows: i
-		}], o = document.createElement("details");
-		o.open = this.nearbyRegionsOpen, o.addEventListener("toggle", () => {
-			o.isConnected && (this.nearbyRegionsOpen = o.open, this.requestDraw());
-		});
-		let s = document.createElement("summary");
-		s.className = "tml-nearby-region-toggle", s.textContent = "周围区域", o.append(s);
-		for (let { label: e, rows: t } of a) {
-			if (!t.length) continue;
-			let n = document.createElement("div");
-			n.className = "tml-nearby-list";
+			rows: a
+		}];
+		for (let { label: t, rows: n } of o) {
+			if (!n.length) continue;
 			let r = document.createElement("div");
-			r.className = "tml-nearby-meta", r.textContent = e, n.append(r);
-			for (let e of t) {
+			r.className = "tml-nearby-list";
+			let i = document.createElement("div");
+			i.className = "tml-nearby-meta", i.textContent = t, r.append(i);
+			for (let e of n) {
 				this.nearbyRegionIds.add(e.id);
 				let t = document.createElement("button");
 				t.type = "button", t.className = "tml-nearby-row";
-				let r = document.createElement("span");
-				r.className = "tml-nearby-name", r.textContent = e.name, t.append(r), t.addEventListener("click", () => {
+				let n = document.createElement("span");
+				n.className = "tml-nearby-name", n.textContent = e.name, t.append(n), t.addEventListener("click", () => {
 					this.selectRegion(e), this.detailEl.scrollIntoView({ block: "nearest" });
-				}), n.append(t);
+				}), r.append(t);
 			}
-			o.append(n);
+			e.append(r);
 		}
 		if (!this.nearbyRegionIds.size) {
-			let e = document.createElement("div");
-			e.className = "tml-nearby-meta", e.textContent = "这里没有相邻或半径圈内的区域。", o.append(e);
+			let t = document.createElement("div");
+			t.className = "tml-nearby-meta", t.textContent = "这里没有相邻或半径圈内的区域。", e.append(t);
 		}
-		this.nearbyEl.append(o);
 	}
 	showPlaceBar(e) {
 		this.placeTextEl && (this.placeTextEl.textContent = e), this.placeBarEl && (this.placeBarEl.hidden = !1), this.syncToolButtons();

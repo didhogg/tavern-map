@@ -422,7 +422,7 @@ const PANEL_HTML = `
           <button type="button" class="tml-tool tml-route-tool" data-action="itinerary" title="规划或查看行程" aria-label="行程">行程</button>
           <button type="button" class="tml-tool tml-history-tool" data-action="undo-pin" title="撤销选中图钉的移动" aria-label="撤销图钉移动" disabled>↶</button>
           <button type="button" class="tml-tool tml-history-tool" data-action="redo-pin" title="重做选中图钉的移动" aria-label="重做图钉移动" disabled>↷</button>
-          <button type="button" class="tml-tool" data-action="locate" title="回到我的位置；未设置时放置" aria-label="回到我的位置">◎ 回到我</button>
+          <button type="button" class="tml-tool" data-action="locate" title="查看我的位置；未设置时放置" aria-controls="tml-position-card">◎ 我的位置</button>
           <button type="button" class="tml-tool" data-action="grid" title="校准地图网格" aria-label="网格校准"># 网格</button>
           <button type="button" class="tml-tool tml-mobile-only" data-action="filters">图层</button>
           <button type="button" class="tml-tool" data-action="zoom-out" aria-label="缩小">−</button>
@@ -505,6 +505,10 @@ const PANEL_HTML = `
       <div id="tml-position">
         <section id="tml-position-card" class="tml-position-card" hidden>
           <div id="tml-position-content"></div>
+          <details id="tml-position-regions" open>
+            <summary class="tml-nearby-region-toggle">周围区域</summary>
+            <div id="tml-position-region-list"></div>
+          </details>
           <div id="tml-distance-unit" class="tml-distance-unit">
             <span>距离换算</span>
             <span id="tml-distance-hint" class="tml-distance-unit-hint">先用“# 网格”校准格子</span>
@@ -812,6 +816,7 @@ export class LayerMapUI {
   private positionEl!: HTMLElement
   private positionCardEl!: HTMLElement
   private positionContentEl!: HTMLElement
+  private positionRegionListEl!: HTMLElement
   private distanceUnitEl!: HTMLElement
   private distanceHintEl!: HTMLElement
   private distanceFieldsEl!: HTMLElement
@@ -1207,6 +1212,13 @@ export class LayerMapUI {
     this.positionEl = document.getElementById('tml-position') as HTMLElement
     this.positionCardEl = document.getElementById('tml-position-card') as HTMLElement
     this.positionContentEl = document.getElementById('tml-position-content') as HTMLElement
+    this.positionRegionListEl = document.getElementById('tml-position-region-list') as HTMLElement
+    const positionRegions = document.getElementById('tml-position-regions') as HTMLDetailsElement
+    positionRegions.open = this.nearbyRegionsOpen
+    positionRegions.addEventListener('toggle', () => {
+      this.nearbyRegionsOpen = positionRegions.open
+      this.requestDraw()
+    })
     this.distanceUnitEl = document.getElementById('tml-distance-unit') as HTMLElement
     this.distanceHintEl = document.getElementById('tml-distance-hint') as HTMLElement
     this.distanceFieldsEl = document.getElementById('tml-distance-fields') as HTMLElement
@@ -1501,6 +1513,8 @@ export class LayerMapUI {
         break
       }
       case 'locate':
+        if (this.gridPanelOpen) this.closeGridPanel()
+        if (!this.positionCardEl.hidden) this.positionCardEl.scrollIntoView({ block: 'start', inline: 'nearest' })
         if (this.placingUser) this.cancelUserPlacement()
         else if (this.state.userPosition) this.centerOnUserPosition()
         else this.startUserPlacement()
@@ -7470,7 +7484,7 @@ export class LayerMapUI {
     flag.textContent = '◎'
     const atPlace = this.markerById(this.state.atPlaceId)
     const title = document.createElement('strong')
-    title.textContent = '我'
+    title.textContent = '我的位置'
     const value = document.createElement('span')
     value.className = 'tml-position-value'
     value.textContent = user
@@ -7558,13 +7572,13 @@ export class LayerMapUI {
   }
 
   private renderNearby(): void {
+    this.renderNearbyRegions()
     if (!this.nearbyEl) return
     this.nearbyEl.replaceChildren()
     const context = this.state.context
     const places = context?.nearby ?? []
     const roads = context?.nearbyRoads ?? []
-    this.renderNearbyRegions()
-    this.nearbyEl.hidden = !this.nearbyEl.childElementCount && places.length === 0 && roads.length === 0
+    this.nearbyEl.hidden = places.length === 0 && roads.length === 0
     if (places.length === 0 && roads.length === 0) return
     const head = document.createElement('div')
     head.className = 'tml-nearby-head'
@@ -7630,25 +7644,22 @@ export class LayerMapUI {
 
   private renderNearbyRegions(): void {
     this.nearbyRegionIds.clear()
+    const content = this.positionRegionListEl
+    content.replaceChildren()
     const user = this.state.userPosition
     const regions = this.pkg?.regions
-    if (!user || !regions?.length) return
+    if (!regions?.some((region) => region.polygons?.length) || !user) {
+      const empty = document.createElement('div')
+      empty.className = 'tml-nearby-meta'
+      empty.textContent = !user ? '先在地图上放置“我”。' : '这张地图没有区域边界。'
+      content.append(empty)
+      return
+    }
     const marker = this.markerById(this.state.atPlaceId)
     const { adjacent, nearby } = regionNeighborhood(regions, user, this.nearbyRadiusMapUnits(), this.itineraryYScale(),
       marker ? this.regionForMarker(marker) : undefined)
     const groups = [...adjacent.map(({ area, neighbors }) => ({ label: `${area.name}的相邻区域`, rows: neighbors })),
       { label: '半径圈内其他区域', rows: nearby }]
-    const details = document.createElement('details')
-    details.open = this.nearbyRegionsOpen
-    details.addEventListener('toggle', () => {
-      if (!details.isConnected) return
-      this.nearbyRegionsOpen = details.open
-      this.requestDraw()
-    })
-    const title = document.createElement('summary')
-    title.className = 'tml-nearby-region-toggle'
-    title.textContent = '周围区域'
-    details.append(title)
     for (const { label, rows } of groups) {
       if (!rows.length) continue
       const list = document.createElement('div')
@@ -7672,15 +7683,14 @@ export class LayerMapUI {
         })
         list.append(row)
       }
-      details.append(list)
+      content.append(list)
     }
     if (!this.nearbyRegionIds.size) {
       const empty = document.createElement('div')
       empty.className = 'tml-nearby-meta'
       empty.textContent = '这里没有相邻或半径圈内的区域。'
-      details.append(empty)
+      content.append(empty)
     }
-    this.nearbyEl.append(details)
   }
 
   private showPlaceBar(text: string): void {
