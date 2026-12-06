@@ -5545,6 +5545,16 @@ export class LayerMapUI {
     return names.length > 0 ? names : undefined
   }
 
+  private poiAreaNames(marker: LayerMarker): string[] | undefined {
+    if (!this.pkg?.regions.length) return undefined
+    const chain = this.regionChain(this.regionForMarker(marker), marker.x, marker.y)
+    const normalizedName = (name: string): string => name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()
+    const root = chain.at(-1)
+    if (root && normalizedName(root.name) === normalizedName(this.pkg.name)) chain.pop()
+    const names = chain.map(({ name }) => name.trim()).filter(Boolean).slice(0, 2)
+    return names.length > 0 ? names : undefined
+  }
+
   private regionForMarker(marker: LayerMarker): LayerRegion | undefined {
     if (!this.pkg) return undefined
     if (this.markerRegionCache.has(marker.id)) return this.markerRegionCache.get(marker.id)
@@ -5745,6 +5755,10 @@ export class LayerMapUI {
     return nearby
       .sort((a, b) => a.distancePercent - b.distancePercent)
       .slice(0, settings.layerNearbyMax)
+      .map((place) => {
+        const marker = this.markerById(place.id)
+        return marker ? { ...place, areaNames: this.poiAreaNames(marker) } : place
+      })
   }
 
   private contextWikiTexts(
@@ -6338,6 +6352,7 @@ export class LayerMapUI {
               id: poi.marker.id,
               name: poi.marker.name,
               category: this.categoryById(poi.marker.categoryId)?.name,
+              areaNames: this.poiAreaNames(poi.marker),
               along: this.itineraryAlongLabel(leg, 0, poi.along),
               offset: this.itineraryDistanceLabel(poi.marker, poi.projected),
               ...this.itineraryPoiDetails(poi.marker, settings, true),

@@ -175,6 +175,56 @@ test('AI text names the enclosing areas and area notes', () => {
   assert.match(text, /Area note \(白漫领 Whiterun Hold\): 内战前线/)
 })
 
+test('POI area chains keep the immediate parent and omit only the map-wide name', () => {
+  const map = box('map', '整张地图', 0, 0, 1, 1)
+  const district = box('west', '西郡', 0, 0, 0.6, 0.8, map.id)
+  const town = box('town', '河谷镇', 0.2, 0.2, 0.4, 0.4, district.id)
+  const coast = box('coast', '外海', 0.75, 0, 1, 0.45)
+  const panel = Object.assign(Object.create(LayerMapUI.prototype), {
+    pkg: { name: ' 整张地图 ', regions: [map, district, town] },
+    markerRegionCache: new Map(),
+  })
+  assert.deepEqual(panel.poiAreaNames({ id: 'inn', x: 0.3, y: 0.3 }), ['河谷镇', '西郡'])
+  assert.deepEqual(panel.poiAreaNames({ id: 'road', x: 0.55, y: 0.5 }), ['西郡'])
+  assert.deepEqual(panel.poiAreaNames({ id: 'boundary', x: 0.61, y: 0.6, regionId: district.id }), ['西郡'])
+  assert.equal(panel.poiAreaNames({ id: 'only-map', x: 0.9, y: 0.9 }), undefined)
+  panel.pkg = { name: '区域地图', regions: [coast] }
+  assert.deepEqual(panel.poiAreaNames({ id: 'pier', x: 0.85, y: 0.2 }), ['外海'])
+  assert.equal(panel.poiAreaNames({ id: 'outside', x: 0.1, y: 0.9 }), undefined)
+})
+
+test('nearby and itinerary POI areas survive chat reload without shortening my position', () => {
+  const settings = loadSettings({})
+  const saved = {
+    version: 1,
+    packageId: 'map',
+    context: {
+      mapName: '整张地图',
+      aiRevision: layerContextRevision(settings),
+      position: { x: 0.3, y: 0.3, region: '河谷镇', regionParents: ['西郡', '整张地图'] },
+      nearby: [
+        { id: 'inn', name: '河边旅店', x: 0.31, y: 0.3, direction: 'E', distancePercent: 1, areaNames: ['河谷镇', '西郡'] },
+        { id: 'pier', name: '旧码头', x: 0.32, y: 0.3, direction: 'E', distancePercent: 2 },
+      ],
+      nearbyScope: 'radius',
+      itinerary: {
+        start: '起点', destination: '终点', total: '5 格', stops: ['起点', '终点'],
+        legs: [{ from: '起点', to: '终点', distance: '5 格',
+          pois: [{ name: '山脚哨站', areaNames: ['山脚村', '东郡'], note: '附近有水' }] }],
+      },
+    },
+  }
+  const state = loadLayerState({ chatMetadata: { [LAYER_STATE_KEY]: saved } })
+  const text = buildLayerContext(state)
+  assert.match(text, /^My position: .* · Area: 河谷镇 \(in 西郡 · 整张地图\)$/m)
+  assert.match(text, /^- 河边旅店 — 1.00% · E · Area: 河谷镇-西郡$/m)
+  assert.match(text, /^- 旧码头 — 2.00% · E$/m)
+  assert.match(text, /^   - 山脚哨站 · Area: 山脚村-东郡\n     Note: 附近有水$/m)
+  assert.equal(layerContextNeedsRefresh(state, settings), false)
+  state.context.aiRevision = state.context.aiRevision.replace(/^[^:]+:/, '3:')
+  assert.equal(layerContextNeedsRefresh(state, settings), true)
+})
+
 test('saved neighboring regions stay above nearby POIs in the AI text', () => {
   const settings = loadSettings({})
   const saved = {

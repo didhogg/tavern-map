@@ -316,6 +316,7 @@ export type LayerNearbyPlace = {
   id: string
   name: string
   category?: string
+  areaNames?: string[]
   x: number
   y: number
   direction: string
@@ -331,6 +332,7 @@ export type LayerItineraryContextPoi = {
   id?: string
   name: string
   category?: string
+  areaNames?: string[]
   sourceMaterial?: string
   note?: string
   /** Distance along this leg from its start. */
@@ -859,6 +861,7 @@ function validItineraryContext(raw: unknown): LayerItineraryContext | undefined 
               id: typeof poi.id === 'string' ? poi.id : undefined,
               name: poi.name,
               category: typeof poi.category === 'string' ? poi.category : undefined,
+              areaNames: stringList(poi.areaNames),
               sourceMaterial: typeof poi.sourceMaterial === 'string' ? poi.sourceMaterial : undefined,
               note: typeof poi.note === 'string' ? poi.note : undefined,
               along: typeof poi.along === 'string' ? poi.along : undefined,
@@ -988,6 +991,7 @@ function validContext(raw: unknown): LayerContextSnapshot | undefined {
           id: item.id,
           name: item.name,
           category: typeof item.category === 'string' ? item.category : undefined,
+          areaNames: stringList(item.areaNames),
           x: item.x,
           y: item.y,
           direction: item.direction,

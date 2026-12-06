@@ -28,12 +28,18 @@ function mapPoint(point: { x: number; y: number }): string {
   return `${(point.x * 100).toFixed(1)}%, ${(point.y * 100).toFixed(1)}%`
 }
 
+function poiAreaSuffix(areaNames: string[] | undefined): string {
+  const names = (areaNames ?? []).map(clean).filter(Boolean)
+  return names.length > 0 ? ` · Area: ${names.join('-')}` : ''
+}
+
 function placeLine(
   place: LayerNearbyPlace,
   grid: LayerGridConfig | undefined,
   showCoords = true,
 ): string {
   const category = place.category ? ` (${clean(place.category)})` : ''
+  const area = poiAreaSuffix(place.areaNames)
   const note = place.note ? ` · note: ${clean(place.note)}` : ''
   if (grid) {
     const parts = [
@@ -41,12 +47,12 @@ function placeLine(
       place.direction,
       showCoords ? gridPoint(place, grid) : '',
     ].filter(Boolean)
-    return `- ${clean(place.name)}${category} — ${parts.join(' · ')}${note}`
+    return `- ${clean(place.name)}${category} — ${parts.join(' · ')}${area}${note}`
   }
   const coords =
     place.distancePercent < 0.01 ? '<0.01%' : `${place.distancePercent.toFixed(2)}%`
   const direction = place.direction ? ` · ${place.direction}` : ''
-  return `- ${clean(place.name)}${category} — ${coords}${direction}${note}`
+  return `- ${clean(place.name)}${category} — ${coords}${direction}${area}${note}`
 }
 
 function areaText(name: string, parents: string[] | undefined): string {
@@ -242,7 +248,7 @@ export function buildLayerContext(state: LayerChatState): string {
         const category = poi.category ? ` (${clean(poi.category)})` : ''
         const along = poi.along ? ` · ${clean(poi.along)} from leg start` : ''
         const offset = poi.offset ? ` · ${clean(poi.offset)} from route` : ''
-        lines.push(`   - ${clean(poi.name)}${category}${along}${offset}`)
+        lines.push(`   - ${clean(poi.name)}${category}${along}${offset}${poiAreaSuffix(poi.areaNames)}`)
         const source = clean(poi.sourceMaterial)
         const note = clean(poi.note)
         if (source) lines.push(`     Source: ${source}`)
