@@ -93,6 +93,7 @@ export type LayerMarker = {
 
 export type LayerRegion = {
   id: string
+  custom?: true
   name: string
   parentId?: string
   description?: string

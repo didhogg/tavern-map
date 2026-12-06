@@ -2549,6 +2549,55 @@
   display: none !important;
 }
 
+.tml-region-shelf {
+  overflow: auto;
+}
+
+.tml-region-hint,
+.tml-region-fields,
+.tml-region-actions {
+  padding: 6px 10px;
+}
+
+.tml-region-fields label {
+  display: grid;
+  gap: 3px;
+  margin-top: 5px;
+}
+
+.tml-region-fields input,
+.tml-region-fields textarea {
+  width: 100%;
+  color: var(--tm-text);
+  background: #111b24;
+  border: 1px solid var(--tm-line);
+  border-radius: 5px;
+  padding: 4px 6px;
+  font: inherit;
+}
+
+.tml-region-fields textarea {
+  min-height: 32px;
+  resize: vertical;
+}
+
+.tml-region-actions {
+  position: sticky;
+  bottom: 0;
+  background: #0b1017;
+  flex-wrap: wrap;
+}
+
+.tml-region-handle.selected {
+  background: #f3c87f;
+  color: #111820;
+}
+
+.tml-region-handle.midpoint {
+  color: #e7edf2;
+  border-style: dashed;
+}
+
 .tml-route-head {
   display: flex;
   flex: 0 0 auto;

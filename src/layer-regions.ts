@@ -181,15 +181,17 @@ function* segmentSpans(a: Pt, b: Pt, rings: BoundedRing[]): Generator<{ side: Si
   }
 }
 
-function regionParents(regions: LayerRegion[], shapes: Map<LayerRegion, BoundedRing[]>): Map<LayerRegion, LayerRegion> {
+function regionParents(regions: LayerRegion[], shapes: Map<LayerRegion, BoundedRing[]>, inferCustom = false): Map<LayerRegion, LayerRegion> {
   const byId = new Map(regions.map((region) => [region.id, region]))
   const parents = new Map<LayerRegion, LayerRegion>()
   for (const [child, rings] of shapes) {
-    const declared = declaredParent(child, byId)
+    if (inferCustom && !child.custom) continue
+    const declared = inferCustom ? undefined : declaredParent(child, byId)
     if (declared) {
       parents.set(child, declared)
       continue
     }
+    if (child.custom && !inferCustom) continue
     // Maps without parent IDs can still contain nested areas. Require containment
     // of each child polygon so neighboring or partly overlapping areas stay peers.
     if (!rings.length) continue
@@ -197,6 +199,7 @@ function regionParents(regions: LayerRegion[], shapes: Map<LayerRegion, BoundedR
     let bestArea = Infinity
     for (const [candidate, outerRings] of shapes) {
       if (candidate === child) continue
+      if (candidate.custom && !child.custom) continue
       const area = outerRings.reduce((sum, ring) => sum + ring.area, 0)
       if (area >= bestArea) continue
       if (rings.every((inner) => outerRings.some((outer) =>
@@ -362,9 +365,39 @@ export function regionChain(
       current = declared
       continue
     }
+    if (current.custom) break
     const id: string = current.id
     const ownArea: number = containing.find((item) => item.region.id === id)?.area ?? 0
-    current = containing.find((item) => !seen.has(item.region.id) && item.area > ownArea)?.region
+    current = containing.find((item) => !item.region.custom && !seen.has(item.region.id) && item.area > ownArea)?.region
   }
   return chain
+}
+
+export function polygonProblem(points: Pt[]): string {
+  if (points.length < 3) return '至少放置三个拐角。'
+  if (points.some(({ x, y }) => !Number.isFinite(x) || !Number.isFinite(y))) return '有一个拐角坐标无效。'
+  let area = 0
+  for (let i = 0; i < points.length; i += 1) {
+    const a = points[i]
+    const b = points[(i + 1) % points.length]
+    const c = points[(i + 2) % points.length]
+    if (Math.hypot(a.x - b.x, a.y - b.y) <= BOUNDARY_EPSILON) return '有两个相邻拐角重合。'
+    if (segmentDistance(a, a, b, c) <= BOUNDARY_EPSILON || segmentDistance(c, c, a, b) <= BOUNDARY_EPSILON) {
+      return `第 ${i + 1} 条边和下一条边折回重叠。`
+    }
+    area += (a.x - points[0].x) * (b.y - points[0].y) - (a.y - points[0].y) * (b.x - points[0].x)
+    for (let j = i + 2; j < points.length; j += 1) {
+      if (i === 0 && j === points.length - 1) continue
+      if (segmentDistance(a, b, points[j], points[(j + 1) % points.length]) <= BOUNDARY_EPSILON) {
+        return `第 ${i + 1} 条边和第 ${j + 1} 条边相交。`
+      }
+    }
+  }
+  return Math.abs(area) <= BOUNDARY_EPSILON ** 2 ? '拐角需要围出一块区域。' : ''
+}
+
+export function withCustomRegionParents(regions: LayerRegion[]): LayerRegion[] {
+  if (!regions.some((region) => region.custom)) return regions
+  const parents = regionParents(regions, regionShapes(regions), true)
+  return regions.map((region) => region.custom ? { ...region, parentId: parents.get(region)?.id } : region)
 }

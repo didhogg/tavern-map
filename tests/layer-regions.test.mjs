@@ -9,7 +9,7 @@ register(
         ' if (s.startsWith(".") && !/\\.[a-z]+$/.test(s)) return next(s + ".ts", c); throw error } }',
     ),
 )
-const { itineraryRegions, regionChain, regionNeighborhood, regionsAtPoint, regionsNearPolyline } = await import('../src/layer-regions.ts')
+const { itineraryRegions, polygonProblem, regionChain, regionNeighborhood, regionsAtPoint, regionsNearPolyline, withCustomRegionParents } = await import('../src/layer-regions.ts')
 const { buildLayerContext } = await import('../src/layer-context.ts')
 const { LayerMapUI } = await import('../src/layer-map.ts')
 const { LAYER_STATE_KEY, loadLayerState } = await import('../src/layer-types.ts')
@@ -29,6 +29,27 @@ const regions = [town, hold, tundra]
 
 test('smallest containing region comes first', () => {
   assert.deepEqual(regionsAtPoint(regions, 0.45, 0.45).map((item) => item.region.id), ['town', 'hold'])
+})
+
+test('custom polygon rejects crossed or folded edges and accepts an inserted midpoint', () => {
+  const points = (pairs) => pairs.map(([x, y]) => ({ x, y }))
+  assert.match(polygonProblem(points([[0, 0], [1, 0]])), /三个/)
+  assert.match(polygonProblem(points([[0, 0], [1, 1], [1, 0], [0, 1]])), /相交/)
+  assert.match(polygonProblem(points([[0, 0], [1, 0], [0.5, 0], [0, 1]])), /重叠/)
+  assert.equal(polygonProblem(points([[0, 0], [0.5, 0], [1, 0], [0, 1]])), '')
+})
+
+test('custom regions pick the smallest parent containing the entire outline', () => {
+  const left = box('left', '西郡', 0, 0, 0.5, 1)
+  const right = box('right', '东郡', 0.5, 0, 1, 1)
+  const shape = { ...box('custom', '自定义', 0.2, 0.2, 0.4, 0.4), custom: true }
+  const crossing = { ...box('cross', '横跨', 0.4, 0.2, 0.6, 0.4), custom: true }
+  const areas = withCustomRegionParents([left, right, shape, crossing])
+  assert.equal(areas[2].parentId, left.id)
+  assert.equal(areas[3].parentId, undefined)
+  const afterRemoval = withCustomRegionParents(areas.slice(1))
+  assert.equal(afterRemoval.find((region) => region.id === shape.id).parentId, undefined)
+  assert.deepEqual(regionChain([left, right, crossing], crossing, 0.45, 0.3), [crossing])
 })
 
 test('declared parent is used', () => {

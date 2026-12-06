@@ -1082,7 +1082,10 @@ export class MapUI {
   }
 
   private openPanel(): void {
-    if (this.layerUI?.isOpen()) this.layerUI.close()
+    if (this.layerUI?.isOpen()) {
+      this.layerUI.close(() => this.openPanel())
+      return
+    }
     this.ctx = this.liveContext()
     this.state.lastMapMode = 'real'
     saveState(this.ctx, this.state)

@@ -1,3 +1,4 @@
+import { withCustomRegionParents } from './layer-regions'
 import type {
   LayerImageFit,
   LayerImageRect,
@@ -440,6 +441,13 @@ export async function saveImportedPackage(
   options: { preferIncoming?: boolean } = {},
 ): Promise<SaveImportedResult> {
   const existing = await findExistingPackage(pkg)
+  if (existing) {
+    const byId = new Map(pkg.regions.map((region) => [region.id, region]))
+    for (const region of existing.regions) {
+      if (region.custom && (!options.preferIncoming || !byId.has(region.id))) byId.set(region.id, region)
+    }
+    pkg.regions = withCustomRegionParents([...byId.values()])
+  }
   if (existing && options.preferIncoming) {
     pkg.id = existing.id
     pkg.createdAt = existing.createdAt
@@ -489,14 +497,16 @@ function mergeOptional<T extends object>(current: T, patch: Partial<T>): T {
 
 export function updateLayerPackage(
   id: string,
-  patch: Partial<LayerMapPackage>,
+  change: Partial<LayerMapPackage> | ((current: LayerMapPackage) => Partial<LayerMapPackage>),
 ): Promise<LayerMapPackage | undefined> {
   return queued(id, async () => {
     const db = await openDatabase()
     const stored = await readStored(db, id)
     if (!stored) return undefined
     const current = joinStored(stored)
+    const patch = typeof change === 'function' ? change(current) : change
     const next = mergeOptional(current, patch)
+    if (patch.regions) next.regions = withCustomRegionParents(patch.regions)
     next.id = current.id
     next.createdAt = current.createdAt
     next.updatedAt = Date.now()

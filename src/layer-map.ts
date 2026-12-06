@@ -1,7 +1,7 @@
 import { addProtocol, Map as MapLibreMap } from 'maplibre-gl'
 import { renderCategoryList } from './category-list'
 import { buildLayerContext } from './layer-context'
-import { itineraryRegions, pointInRing, regionChain, regionNeighborhood, regionsAtPoint } from './layer-regions'
+import { itineraryRegions, pointInRing, polygonProblem, regionChain, regionNeighborhood, regionsAtPoint } from './layer-regions'
 import {
   pointAlong,
   pointDistance,
@@ -420,6 +420,7 @@ const PANEL_HTML = `
           <button type="button" class="tml-tool" data-action="roads" aria-pressed="false" title="显示这张地图自带的道路线" hidden>道路</button>
           <button type="button" class="tml-tool tml-add-pin" data-action="add-pin" title="在地图上添加自己的图钉" aria-label="添加图钉">＋ 图钉</button>
           <button type="button" class="tml-tool tml-route-tool" data-action="itinerary" title="规划或查看行程" aria-label="行程">行程</button>
+          <button type="button" class="tml-tool" data-action="new-region">＋ 区域</button>
           <button type="button" class="tml-tool tml-history-tool" data-action="undo-pin" title="撤销选中图钉的移动" aria-label="撤销图钉移动" disabled>↶</button>
           <button type="button" class="tml-tool tml-history-tool" data-action="redo-pin" title="重做选中图钉的移动" aria-label="重做图钉移动" disabled>↷</button>
           <button type="button" class="tml-tool" data-action="locate" title="查看我的位置；未设置时放置" aria-controls="tml-position-card">◎ 我的位置</button>
@@ -487,6 +488,8 @@ const PANEL_HTML = `
         </div>
         <div id="tml-empty" class="tml-empty" hidden></div>
         <div id="tml-route-shelf" class="tml-route-shelf" role="region" aria-label="行程" hidden></div>
+        <div id="tml-region-handles" class="tml-route-stops tml-region-handles"></div>
+        <div id="tml-region-shelf" class="tml-route-shelf tml-region-shelf" role="region" aria-label="编辑区域" hidden></div>
         <div id="tml-align-bar" class="tml-align-bar" hidden>
           <span>拖动图片对齐地点，滚轮缩放；地点标记固定不动。</span>
           <div class="tml-align-actions">
@@ -822,6 +825,27 @@ export class LayerMapUI {
   private placeTextEl!: HTMLElement
   private routeStopsEl!: HTMLElement
   private routeShelfEl!: HTMLElement
+  private regionShelfEl!: HTMLElement
+  private regionHandlesEl!: HTMLElement
+  private regionDraft?: {
+    packageId: string
+    region?: LayerRegion
+    points: Pt[]
+    past: Pt[][]
+    future: Pt[][]
+    selected?: number
+    closed: boolean
+    details: boolean
+    name: string
+    source: string
+    note: string
+    dirty: boolean
+  }
+  private regionExit?: () => void
+  private regionSaving = false
+  private regionTouches = new Map<number, Pt>()
+  private regionPinching = false
+  private regionHover?: Pt
   private gridPanelEl!: HTMLElement
   private gridDistanceEl!: HTMLElement
   private gridOriginHandleEl!: HTMLButtonElement
@@ -842,6 +866,14 @@ export class LayerMapUI {
     const target = event.target as HTMLElement | null
     const editing =
       target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
+    if (this.regionDraft && !this.panelEl.hidden && !editing) {
+      if (event.key === 'Escape') this.leaveRegionEditor(() => {})
+      else if ((event.metaKey || event.ctrlKey) && ['z', 'y'].includes(event.key.toLowerCase())) {
+        this.regionHistory(event.key.toLowerCase() === 'y' || event.shiftKey)
+      } else return
+      event.preventDefault()
+      return
+    }
     if (
       this.panelEl &&
       !this.panelEl.hidden &&
@@ -1081,7 +1113,11 @@ export class LayerMapUI {
     })
   }
 
-  close(): void {
+  close(after?: () => void): boolean {
+    if (this.regionDraft) {
+      this.leaveRegionEditor(() => this.close(after))
+      return !this.isOpen()
+    }
     this.closeImagePanel()
     this.closeLightbox()
     this.cancelPlacements()
@@ -1099,9 +1135,12 @@ export class LayerMapUI {
     this.persist(true)
     this.hideSearch()
     this.callbacks.onClosed?.()
+    after?.()
+    return true
   }
 
   handleChatChanged(): void {
+    this.finishRegionEditor()
     void flushGlobalNotes()
     this.closeImagePanel()
     this.closeLightbox()
@@ -1133,6 +1172,7 @@ export class LayerMapUI {
   }
 
   clearChat(): void {
+    this.finishRegionEditor()
     this.closeImagePanel()
     this.closeLightbox()
     this.cancelPlacements()
@@ -1215,6 +1255,8 @@ export class LayerMapUI {
     this.placeTextEl = document.getElementById('tml-place-text') as HTMLElement
     this.routeStopsEl = document.getElementById('tml-route-stops') as HTMLElement
     this.routeShelfEl = document.getElementById('tml-route-shelf') as HTMLElement
+    this.regionShelfEl = document.getElementById('tml-region-shelf') as HTMLElement
+    this.regionHandlesEl = document.getElementById('tml-region-handles') as HTMLElement
     this.gridPanelEl = document.getElementById('tml-grid-panel') as HTMLElement
     this.gridDistanceEl = document.getElementById('tml-grid-distance') as HTMLElement
     this.userStampEl = document.getElementById('tml-user-stamp') as HTMLButtonElement
@@ -1266,6 +1308,10 @@ export class LayerMapUI {
     this.canvasEl.addEventListener('wheel', (event) => this.onWheel(event), { passive: false })
     this.canvasEl.addEventListener('dblclick', (event) => this.onDoubleClick(event))
     this.canvasEl.addEventListener('pointerleave', () => {
+      if (this.regionHover) {
+        this.regionHover = undefined
+        this.requestDraw()
+      }
       if (!this.itineraryEdit) return
       this.routeHover = null
       this.requestDraw()
@@ -1423,13 +1469,19 @@ export class LayerMapUI {
     }
     const action = target.closest<HTMLElement>('[data-action]')?.dataset.action
     if (!action) return
+    if (this.regionDraft && ['import', 'manage', 'image-panel', 'add-pin', 'locate', 'grid'].includes(action)) {
+      this.leaveRegionEditor(() => target.closest<HTMLElement>('[data-action]')?.click())
+      return
+    }
     switch (action) {
       case 'close':
         this.close()
         break
       case 'real-map':
-        this.close()
-        this.callbacks.onRealMap()
+        this.leaveRegionEditor(() => {
+          this.close()
+          this.callbacks.onRealMap()
+        })
         break
       case 'import':
         this.openImport()
@@ -1486,7 +1538,10 @@ export class LayerMapUI {
         else this.startPinPlacement('add')
         break
       case 'itinerary':
-        this.toggleItineraryShelf()
+        this.leaveRegionEditor(() => this.toggleItineraryShelf())
+        break
+      case 'new-region':
+        this.leaveRegionEditor(() => this.startRegionEditor())
         break
       case 'undo-pin': {
         const selected = this.selectedMarker()
@@ -1701,6 +1756,11 @@ export class LayerMapUI {
   }
 
   private async loadPackage(id: string): Promise<void> {
+    if (this.regionDraft) {
+      this.packageSelectEl.value = this.regionDraft.packageId
+      this.leaveRegionEditor(() => { void this.loadPackage(id) })
+      return
+    }
     this.cancelPlacements()
     const pkg = await getLayerPackage(id)
     if (!pkg) {
@@ -2297,6 +2357,10 @@ export class LayerMapUI {
     if (!this.pkg) return
     if (this.pkg.kind !== 'tiles') return
     const point = this.lngLatToNormalized(event.lngLat.lng, event.lngLat.lat)
+    if (this.regionDraft) {
+      this.addRegionVertex(point)
+      return
+    }
     if (this.itineraryEdit) {
       const marker = this.hitMarker(event.point.x, event.point.y)
       this.addItineraryStop(point.x, point.y, marker)
@@ -2440,6 +2504,7 @@ export class LayerMapUI {
     this.drawMarkers(context, width, height)
     this.drawItineraryPoiRings(context, width, height)
     this.drawUserRadius(context, width, height)
+    this.drawRegionDraft(context, width, height)
     this.updateUserStamp()
     this.positionRouteStopHandles()
     this.updateGridHandles()
@@ -3877,6 +3942,15 @@ export class LayerMapUI {
   }
 
   private onPointerDown(event: PointerEvent): void {
+    if (this.regionDraft && event.pointerType === 'touch') {
+      this.regionTouches.set(event.pointerId, { x: event.clientX, y: event.clientY })
+      if (this.regionTouches.size > 1) {
+        this.regionPinching = true
+        this.dragging = false
+        this.canvasEl.setPointerCapture(event.pointerId)
+        return
+      }
+    }
     if (event.button !== 0) return
     if (this.aligning) {
       if (!this.alignRect) return
@@ -3919,6 +3993,25 @@ export class LayerMapUI {
   }
 
   private onPointerMove(event: PointerEvent): void {
+    if (this.regionPinching) {
+      const previous = this.regionTouches.get(event.pointerId)
+      const other = [...this.regionTouches].find(([id]) => id !== event.pointerId)?.[1]
+      if (!previous || !other) return
+      const point = { x: event.clientX, y: event.clientY }
+      this.regionTouches.set(event.pointerId, point)
+      const before = Math.hypot(previous.x - other.x, previous.y - other.y)
+      const after = Math.hypot(point.x - other.x, point.y - other.y)
+      const rect = this.canvasEl.getBoundingClientRect()
+      if (before > 0 && after > 0) this.zoomAt((point.x + other.x) / 2 - rect.left,
+        (point.y + other.y) / 2 - rect.top, after / before)
+      return
+    }
+    if (this.regionDraft && !this.regionDraft.closed && !this.dragging && event.pointerType === 'mouse') {
+      const rect = this.canvasEl.getBoundingClientRect()
+      const [x, y] = this.unproject(event.clientX - rect.left, event.clientY - rect.top, rect.width, rect.height)
+      this.regionHover = { x, y }
+      this.requestDraw()
+    }
     if (this.aligning) {
       if (
         !this.alignDrag ||
@@ -4012,6 +4105,11 @@ export class LayerMapUI {
   }
 
   private onPointerUp(event: PointerEvent): void {
+    this.regionTouches.delete(event.pointerId)
+    if (this.regionPinching) {
+      if (!this.regionTouches.size) this.regionPinching = false
+      return
+    }
     if (this.pinDrag) {
       this.finishPinDrag(event)
       return
@@ -4089,6 +4187,13 @@ export class LayerMapUI {
       this.canvasEl.releasePointerCapture(event.pointerId)
     }
     this.canvasEl.style.cursor = 'grab'
+    if (this.regionDraft && !this.moved && !this.suppressClick && event.type === 'pointerup') {
+      const rect = this.canvasEl.getBoundingClientRect()
+      const [x, y] = this.unproject(event.clientX - rect.left, event.clientY - rect.top,
+        this.canvasEl.clientWidth || 1, this.canvasEl.clientHeight || 1)
+      this.addRegionVertex({ x, y })
+      return
+    }
     if (this.itineraryEdit && !this.moved) {
       const rect = this.canvasEl.getBoundingClientRect()
       const width = this.canvasEl.clientWidth || 1
@@ -4822,6 +4927,12 @@ export class LayerMapUI {
     const actions = document.createElement('div')
     actions.className = 'tml-detail-actions'
     actions.append(this.actionButton('居中', () => this.centerOnRegion(region)))
+    if (region.custom) {
+      actions.append(
+        this.actionButton('编辑区域', () => this.leaveRegionEditor(() => this.startRegionEditor(region))),
+        this.actionButton('删除区域', () => void this.deleteCustomRegion(region)),
+      )
+    }
     const source = this.editableSourceSection(
       '区域',
       `layer-source:${pkg.id}:region:${region.id}`,
@@ -5559,6 +5670,13 @@ export class LayerMapUI {
     if (!this.pkg) return undefined
     if (this.markerRegionCache.has(marker.id)) return this.markerRegionCache.get(marker.id)
     let result: LayerRegion | undefined
+    const custom = this.pkg.regions.some((region) => region.custom)
+      ? this.regionForPoint(marker.x, marker.y)
+      : undefined
+    if (custom?.custom) {
+      this.markerRegionCache.set(marker.id, custom)
+      return custom
+    }
     if (marker.regionId) {
       const direct = this.pkg.regions.find((region) => region.id === marker.regionId)
       if (direct) {
@@ -6597,8 +6715,343 @@ export class LayerMapUI {
     this.toast(`已到 ${this.itineraryStopName(next)}`)
   }
 
+  private startRegionEditor(region?: LayerRegion): void {
+    if (!this.pkg) return
+    if (this.itineraryEdit) {
+      this.toast('请先完成或取消正在编辑的行程。')
+      return
+    }
+    this.cancelPlacements()
+    if (this.gridPanelOpen) this.closeGridPanel()
+    if (this.aligning) this.cancelAlign()
+    const ring = region?.polygons[0] ?? []
+    const points = ring.map(([x, y]) => ({ x, y }))
+    if (points.length > 1 && points[0].x === points.at(-1)?.x && points[0].y === points.at(-1)?.y) points.pop()
+    this.regionDraft = {
+      packageId: this.pkg.id, region, points, past: [], future: [],
+      closed: Boolean(region), details: Boolean(region), dirty: false, name: region?.name ?? '',
+      source: region ? this.regionSourceText(region) : '', note: region ? this.regionNoteValue(region) : '',
+    }
+    this.renderItineraryShelf()
+    this.renderRegionEditor()
+  }
+
+  private finishRegionEditor(): void {
+    this.regionDraft = undefined
+    this.regionExit = undefined
+    this.regionHover = undefined
+    this.regionTouches.clear()
+    this.regionPinching = false
+    if (this.regionShelfEl) {
+      this.regionShelfEl.hidden = true
+      this.regionShelfEl.replaceChildren()
+      this.regionHandlesEl.replaceChildren()
+      this.renderItineraryShelf()
+      this.requestDraw()
+    }
+  }
+
+  private leaveRegionEditor(next: () => void): void {
+    if (this.regionSaving) return
+    if (this.regionDraft?.dirty) {
+      this.regionExit = next
+      this.renderRegionEditor()
+      return
+    }
+    if (this.regionDraft) this.finishRegionEditor()
+    next()
+  }
+
+  private recordRegionPoints(before: Pt[], points: Pt[]): void {
+    const draft = this.regionDraft
+    if (!draft) return
+    draft.past.push(before)
+    draft.future = []
+    draft.points = points
+    draft.dirty = true
+    this.renderRegionEditor()
+  }
+
+  private regionHistory(redo: boolean): void {
+    const draft = this.regionDraft
+    if (!draft || this.regionExit || this.regionSaving) return
+    const from = redo ? draft.future : draft.past
+    const to = redo ? draft.past : draft.future
+    const points = from.pop()
+    if (!points) return
+    to.push(draft.points)
+    draft.points = points
+    draft.selected = undefined
+    this.renderRegionEditor()
+  }
+
+  private addRegionVertex(point: Pt): void {
+    const draft = this.regionDraft
+    if (!draft || draft.closed || this.regionExit || this.regionSaving ||
+      !Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+    const { x, y, w, h } = this.mapSpan()
+    if (point.x < x || point.x > x + w || point.y < y || point.y > y + h) return
+    this.recordRegionPoints(draft.points, [...draft.points, point])
+  }
+
+  private closeRegionOutline(): void {
+    const draft = this.regionDraft
+    if (!draft || polygonProblem(draft.points)) return
+    draft.closed = true
+    draft.details = true
+    this.regionHover = undefined
+    this.renderRegionEditor()
+  }
+
+  private renderRegionEditor(): void {
+    const draft = this.regionDraft
+    if (!draft) return
+    const shelf = this.regionShelfEl
+    shelf.hidden = false
+    shelf.replaceChildren()
+    this.regionHandlesEl.replaceChildren()
+    const header = document.createElement('div')
+    header.className = 'tml-route-head'
+    const title = document.createElement('strong')
+    title.textContent = this.regionExit ? '区域有未保存的改动' : draft.closed ? '编辑区域' : '正在绘制区域'
+    header.append(title)
+    shelf.append(header)
+    const actions = document.createElement('div')
+    actions.className = 'tml-route-actions tml-region-actions'
+    const problem = polygonProblem(draft.points)
+    const save = this.actionButton('保存区域', () => void this.saveRegionEditor(), true)
+    save.disabled = this.regionSaving || Boolean(problem) || !draft.name.trim()
+    if (this.regionExit) {
+      const exitButtons = [
+        this.actionButton('继续编辑', () => { this.regionExit = undefined; this.renderRegionEditor() }),
+        this.actionButton('放弃改动', () => {
+          const next = this.regionExit
+          this.finishRegionEditor()
+          next?.()
+        }),
+        save,
+      ]
+      if (this.regionSaving) exitButtons.forEach((button) => { button.disabled = true })
+      actions.append(...exitButtons)
+      shelf.append(actions)
+      this.requestDraw()
+      return
+    }
+    const hint = document.createElement('div')
+    hint.className = 'tml-region-hint'
+    hint.setAttribute('role', 'status')
+    hint.textContent = draft.points.length < 3
+      ? '点地图加拐角，至少三个点。拖空白处移动地图。'
+      : problem || (draft.closed ? '拖动拐角修边，点边上的「＋」加点。' : '可点起点或「闭合轮廓」收口。')
+    shelf.append(hint)
+    const details = document.createElement('details')
+    details.className = 'tml-region-fields'
+    details.open = draft.details
+    const summary = document.createElement('summary')
+    summary.textContent = '名称与资料'
+    details.append(summary)
+    details.addEventListener('toggle', () => { if (details.isConnected) draft.details = details.open })
+    for (const [key, label] of [['name', '名称（必填）'], ['source', '来源资料'], ['note', '区域笔记']] as const) {
+      const field = document.createElement('label')
+      const input = document.createElement(key === 'name' ? 'input' : 'textarea')
+      input.value = draft[key]
+      input.disabled = this.regionSaving
+      input.addEventListener('input', () => {
+        draft[key] = input.value
+        draft.dirty = true
+        save.disabled = this.regionSaving || Boolean(problem) || !draft.name.trim()
+      })
+      field.append(label, input)
+      details.append(field)
+    }
+    shelf.append(details)
+    const undo = this.actionButton('撤销', () => this.regionHistory(false))
+    const redo = this.actionButton('重做', () => this.regionHistory(true))
+    undo.disabled = !draft.past.length || this.regionSaving
+    redo.disabled = !draft.future.length || this.regionSaving
+    actions.append(undo, redo)
+    const selected = draft.selected
+    if (draft.closed && selected !== undefined) {
+      const remove = this.actionButton('删除此点', () => {
+        draft.selected = undefined
+        this.recordRegionPoints(draft.points, draft.points.filter((_, index) => index !== selected))
+      })
+      remove.disabled = draft.points.length <= 3 || this.regionSaving
+      actions.append(remove)
+    }
+    const close = this.actionButton('闭合轮廓', () => this.closeRegionOutline(), true)
+    close.disabled = Boolean(problem)
+    const cancel = this.actionButton('取消', () => this.leaveRegionEditor(() => {}))
+    cancel.disabled = this.regionSaving
+    actions.append(cancel, draft.closed ? save : close)
+    shelf.append(actions)
+    if (!this.regionSaving) draft.points.forEach((_, index) => {
+      this.addRegionHandle(index, false)
+      if (draft.closed) this.addRegionHandle(index, true)
+    })
+    this.requestDraw()
+  }
+
+  private addRegionHandle(index: number, midpoint: boolean): void {
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'tml-route-stop tml-region-handle'
+    button.dataset.vertex = String(index)
+    button.classList.toggle('midpoint', midpoint)
+    button.classList.toggle('selected', !midpoint && this.regionDraft?.selected === index)
+    button.textContent = midpoint ? '+' : String(index + 1)
+    button.setAttribute('aria-label', midpoint ? `在第 ${index + 1} 条边加点` : `第 ${index + 1} 个拐角`)
+    button.addEventListener('click', () => {
+      const draft = this.regionDraft
+      if (!draft) return
+      if (!draft.closed) {
+        if (index === 0) this.closeRegionOutline()
+        return
+      }
+      if (!midpoint) {
+        draft.selected = index
+        this.renderRegionEditor()
+        return
+      }
+      const points = draft.points.slice()
+      const a = points[index]
+      const b = points[(index + 1) % points.length]
+      points.splice(index + 1, 0, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
+      draft.selected = index + 1
+      this.recordRegionPoints(draft.points, points)
+    })
+    if (!midpoint && this.regionDraft?.closed) button.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || !this.regionDraft) return
+      const draft = this.regionDraft
+      const before = draft.points
+      const start = { x: event.clientX, y: event.clientY }
+      button.setPointerCapture(event.pointerId)
+      const move = (pointer: PointerEvent): void => {
+        if (pointer.pointerId !== event.pointerId || Math.hypot(pointer.clientX - start.x, pointer.clientY - start.y) < 3) return
+        const rect = this.canvasEl.getBoundingClientRect()
+        const span = this.mapSpan()
+        const [x, y] = this.unproject(pointer.clientX - rect.left, pointer.clientY - rect.top, rect.width, rect.height)
+        draft.points = before.slice()
+        draft.points[index] = { x: Math.max(span.x, Math.min(span.x + span.w, x)), y: Math.max(span.y, Math.min(span.y + span.h, y)) }
+        this.requestDraw()
+      }
+      const end = (pointer: PointerEvent): void => {
+        if (pointer.pointerId !== event.pointerId) return
+        button.removeEventListener('pointermove', move)
+        button.removeEventListener('pointerup', end)
+        button.removeEventListener('pointercancel', end)
+        if (pointer.type === 'pointercancel') {
+          draft.points = before
+          this.requestDraw()
+        } else if (draft.points !== before) {
+          draft.selected = index
+          this.recordRegionPoints(before, draft.points)
+        }
+      }
+      button.addEventListener('pointermove', move)
+      button.addEventListener('pointerup', end)
+      button.addEventListener('pointercancel', end)
+    })
+    this.regionHandlesEl.append(button)
+  }
+
+  private drawRegionDraft(context: CanvasRenderingContext2D, width: number, height: number): void {
+    const draft = this.regionDraft
+    if (!draft?.points.length) return
+    const points = draft.points.map(({ x, y }) => this.project(x, y, width, height))
+    context.save()
+    context.beginPath()
+    points.forEach(([x, y], index) => index ? context.lineTo(x, y) : context.moveTo(x, y))
+    if (draft.closed) {
+      context.closePath()
+      context.fillStyle = 'rgba(230, 181, 106, 0.18)'
+      context.fill()
+    }
+    context.lineWidth = 2
+    context.strokeStyle = draft.closed && polygonProblem(draft.points) ? '#ff8787' : '#e6b56a'
+    context.stroke()
+    if (!draft.closed && this.regionHover && !this.regionExit && !this.dragging) {
+      const [lastX, lastY] = points[points.length - 1]
+      const [x, y] = this.project(this.regionHover.x, this.regionHover.y, width, height)
+      context.beginPath()
+      context.moveTo(lastX, lastY)
+      context.lineTo(x, y)
+      context.setLineDash([4, 4])
+      context.stroke()
+    }
+    context.restore()
+    for (const handle of this.regionHandlesEl.querySelectorAll<HTMLButtonElement>('button')) {
+      const i = Number(handle.dataset.vertex)
+      const [x, y] = points[i]
+      const [bx, by] = points[(i + 1) % points.length]
+      const middle = handle.classList.contains('midpoint')
+      handle.style.left = `${middle ? (x + bx) / 2 : x}px`
+      handle.style.top = `${middle ? (y + by) / 2 : y}px`
+    }
+  }
+
+  private async saveRegionEditor(): Promise<void> {
+    const draft = this.regionDraft
+    if (!draft || this.regionSaving || this.pkg?.id !== draft.packageId || polygonProblem(draft.points) || !draft.name.trim()) return
+    this.regionSaving = true
+    this.renderRegionEditor()
+    const next = this.regionExit
+    const vertices = [...draft.points, draft.points[0]].map(({ x, y }): [number, number] => [x, y])
+    const region: LayerRegion = {
+      ...draft.region, id: draft.region?.id ?? `custom-region:${crypto.randomUUID?.() ?? `${Date.now()}:${Math.random().toString(36).slice(2)}`}`,
+      custom: true, name: draft.name.trim(), parentId: undefined, polygons: [vertices],
+    }
+    try {
+      const updated = await updateLayerPackage(draft.packageId, (pkg) => ({
+        regions: [...pkg.regions.filter(({ id }) => id !== region.id), region],
+      }))
+      if (!updated) throw new Error('地图包已不在本机。')
+      setGlobalNote(`layer-source:${draft.packageId}:region:${region.id}`, draft.source)
+      setGlobalNote(`${layerNotePrefix(draft.packageId)}region:${region.id}`, draft.note)
+      await flushGlobalNotes()
+      if (this.regionDraft === draft && this.pkg?.id === updated.id) {
+        this.pkg = updated
+        this.markerRegionCache.clear()
+        this.regionLabelCache.clear()
+        this.state.showRegions = true
+        this.finishRegionEditor()
+        this.selectRegion(updated.regions.find(({ id }) => id === region.id))
+        this.toast('区域已保存。')
+        this.regionSaving = false
+        next?.()
+      }
+    } catch {
+      this.toast('无法保存区域。草稿已保留，可以重试。')
+    } finally {
+      this.regionSaving = false
+      if (this.regionDraft === draft) this.renderRegionEditor()
+    }
+  }
+
+  private async deleteCustomRegion(region: LayerRegion): Promise<void> {
+    const pkg = this.pkg
+    if (!pkg || !region.custom || !window.confirm(`从地图移除「${region.name}」？已写的资料和笔记会保留。`)) return
+    try {
+      const updated = await updateLayerPackage(pkg.id, (current) => ({
+        regions: current.regions.filter(({ id }) => id !== region.id),
+      }))
+      if (updated && this.pkg?.id === pkg.id) {
+        this.pkg = updated
+        this.markerRegionCache.clear()
+        this.regionLabelCache.clear()
+        this.selectRegion(undefined)
+      }
+    } catch {
+      this.toast('无法移除区域，可以重试。')
+    }
+  }
+
   private renderItineraryShelf(): void {
     if (!this.routeShelfEl) return
+    if (this.regionDraft) {
+      this.routeShelfEl.hidden = true
+      return
+    }
     const route = this.activeItinerary()
     if (!this.pkg || (!route && !this.routeShelfOpen)) {
       this.routeShelfEl.hidden = true

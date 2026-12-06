@@ -1,6 +1,15 @@
 import 'fake-indexeddb/auto'
 import assert from 'node:assert/strict'
+import { register } from 'node:module'
 import test from 'node:test'
+
+register(
+  'data:text/javascript,' +
+    encodeURIComponent(
+      'export async function resolve(s, c, next) { try { return await next(s, c) } catch (error) {' +
+        ' if (s.startsWith(".") && !/\\.[a-z]+$/.test(s)) return next(s + ".ts", c); throw error } }',
+    ),
+)
 
 // Count every write that carries tile blobs, whichever store it goes to, so
 // the tests can tell whether a save re-stored the tiles.
@@ -144,4 +153,22 @@ test('deleting a package removes its assets too', async () => {
     }
   })
   assert.equal(leftover, undefined)
+})
+
+test('custom regions survive saving, concurrent edits, and re-importing the source map', async () => {
+  const store = await import('../src/layer-store.ts')
+  const region = { id: 'custom-region:a', name: '河谷', custom: true, polygons: [[[0, 0], [1, 0], [0, 1]]] }
+  await store.putLayerPackage(tilePackage('custom-regions'))
+  const before = assetPuts()
+  await Promise.all([
+    store.updateLayerPackage('custom-regions', (current) => ({ regions: [...current.regions, region] })),
+    store.updateLayerPackage('custom-regions', (current) => ({
+      regions: [...current.regions, { ...region, id: 'custom-region:b' }],
+    })),
+  ])
+  assert.equal(assetPuts(), before)
+  const incoming = { ...tilePackage('custom-regions'), regions: [{ ...region, id: 'imported', custom: undefined }] }
+  await store.saveImportedPackage(incoming)
+  const saved = await store.getLayerPackage('custom-regions')
+  assert.deepEqual(saved.regions.map(({ id }) => id), ['imported', 'custom-region:a', 'custom-region:b'])
 })
