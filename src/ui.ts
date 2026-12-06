@@ -419,7 +419,7 @@ const SETTINGS_HTML = `
 
       <div class="tm-settings-group">
         <div class="tm-settings-group-title">图层地图 · 周围地点</div>
-        <label class="checkbox_label"><input type="checkbox" data-layer-setting="layerNearbyAI"> 半径圈内地点进入 AI</label>
+        <label class="checkbox_label"><input type="checkbox" data-layer-setting="layerNearbyAI"> 周围区域、道路和地点进入 AI</label>
         <label class="checkbox_label"><input type="checkbox" data-layer-setting="layerNearbyType"> 附带类型</label>
         <label class="checkbox_label"><input type="checkbox" data-layer-setting="layerNearbyDirection"> 附带方位 / 距离</label>
         <label class="checkbox_label"><input type="checkbox" data-layer-setting="layerNearbyCoords"> 附带 XY / 网格坐标</label>

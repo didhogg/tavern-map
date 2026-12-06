@@ -451,6 +451,10 @@ export type LayerContextSnapshot = {
   sourceMaterial?: string
   /** Fetched wiki/source text explicitly checked for AI context. */
   wikiTexts?: Array<{ title: string; text: string }>
+  nearbyAreas?: {
+    adjacent: Array<{ area: string; neighbors: string[] }>
+    withinRadius: string[]
+  }
   nearby?: LayerNearbyPlace[]
   /** Roads inside the nearby radius, nearest first. */
   nearbyRoads?: LayerContextRoad[]
@@ -912,6 +916,19 @@ function validAreaContent(value: LayerContextSnapshot['areaNotes']): LayerContex
     : undefined
 }
 
+function validNearbyAreas(value: LayerContextSnapshot['nearbyAreas']): LayerContextSnapshot['nearbyAreas'] {
+  if (!value || typeof value !== 'object') return undefined
+  const adjacent = Array.isArray(value.adjacent)
+    ? value.adjacent.flatMap((group) => {
+      if (!group || typeof group.area !== 'string' || !group.area.trim()) return []
+      const neighbors = stringList(group.neighbors)
+      return neighbors ? [{ area: group.area, neighbors }] : []
+    })
+    : []
+  const withinRadius = stringList(value.withinRadius) ?? []
+  return adjacent.length || withinRadius.length ? { adjacent, withinRadius } : undefined
+}
+
 function validPlaceDetails(value: LayerFavoritePlace[] | undefined): LayerFavoritePlace[] | undefined {
   return Array.isArray(value)
     ? value.filter((item) => item && typeof item.key === 'string' && typeof item.name === 'string')
@@ -1030,6 +1047,7 @@ function validContext(raw: unknown): LayerContextSnapshot | undefined {
             typeof item.text === 'string',
         )
       : undefined,
+    nearbyAreas: validNearbyAreas(value.nearbyAreas),
     nearby: nearby && nearby.length > 0 ? nearby : undefined,
     nearbyRoads: Array.isArray(value.nearbyRoads)
       ? value.nearbyRoads

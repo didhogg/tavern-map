@@ -12,6 +12,7 @@ register(
 const { itineraryRegions, regionChain, regionNeighborhood, regionsAtPoint, regionsNearPolyline } = await import('../src/layer-regions.ts')
 const { buildLayerContext } = await import('../src/layer-context.ts')
 const { LAYER_STATE_KEY, loadLayerState } = await import('../src/layer-types.ts')
+const { layerContextNeedsRefresh, layerContextRevision, loadSettings } = await import('../src/settings.ts')
 
 const box = (id, name, x0, y0, x1, y1, parentId) => ({
   id,
@@ -138,6 +139,35 @@ test('AI text names the enclosing areas and area notes', () => {
   })
   assert.match(text, /Area: 河木镇 Riverwood \(in 白漫领 Whiterun Hold\)/)
   assert.match(text, /Area note \(白漫领 Whiterun Hold\): 内战前线/)
+})
+
+test('saved neighboring regions stay above nearby POIs in the AI text', () => {
+  const settings = loadSettings({})
+  const saved = {
+    version: 1,
+    packageId: 'map',
+    context: {
+      mapName: '测试地图',
+      aiRevision: layerContextRevision(settings),
+      nearbyAreas: {
+        adjacent: [
+          { area: '河谷镇', neighbors: ['邻溪镇'] },
+          { area: '西郡', neighbors: ['东郡'] },
+        ],
+        withinRadius: ['牧场'],
+      },
+      nearby: [{ id: 'inn', name: '河边旅店', x: 0.3, y: 0.5, direction: 'E', distancePercent: 2 }],
+      nearbyScope: 'radius',
+    },
+  }
+  const state = loadLayerState({ chatMetadata: { [LAYER_STATE_KEY]: saved } })
+  assert.equal(layerContextNeedsRefresh(state, settings), false)
+  assert.match(buildLayerContext(state),
+    /Nearby regions:\n- Bordering 河谷镇: 邻溪镇\n- Bordering 西郡: 东郡\n- Other regions within radius: 牧场\nNearby \(nearest 1, within radius\):\n- 河边旅店/)
+  const older = loadLayerState({ chatMetadata: { [LAYER_STATE_KEY]: {
+    ...saved, context: { ...saved.context, aiRevision: '0:0', nearbyAreas: undefined },
+  } } })
+  assert.equal(layerContextNeedsRefresh(older, settings), true)
 })
 
 test('a ticked area elsewhere is sent as another area note', () => {

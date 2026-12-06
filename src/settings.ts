@@ -244,11 +244,12 @@ function resetAIOverrides(previous: Settings, current: Settings): void {
 }
 
 export function layerContextRevision(settings: Settings): string {
-  return `${settings.layerAIRevision}:${layerAIFlagsRevision()}`
+  // Version the saved text inputs as well as the user's AI settings.
+  return `2:${settings.layerAIRevision}:${layerAIFlagsRevision()}`
 }
 
 export function layerContextNeedsRefresh(state: LayerChatState, settings: Settings): boolean {
-  return Boolean(state.packageId) && (state.context?.aiRevision ?? '0:0') !== layerContextRevision(settings)
+  return Boolean(state.packageId) && state.context?.aiRevision !== layerContextRevision(settings)
 }
 
 export function saveSettings(ctx: { extensionSettings?: Record<string, unknown>; saveSettingsDebounced?: () => void }, settings: Settings): void {

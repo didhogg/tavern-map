@@ -156,6 +156,16 @@ export function buildLayerContext(state: LayerChatState): string {
       lines.push(`- ${name}${type} — ${distance}${road.direction ? ` · ${road.direction}` : ''}`)
     }
   }
+  const nearbyAreas = snapshot.nearbyAreas
+  if (nearbyAreas?.adjacent.length || nearbyAreas?.withinRadius.length) {
+    lines.push('Nearby regions:')
+    for (const { area, neighbors } of nearbyAreas.adjacent) {
+      lines.push(`- Bordering ${clean(area)}: ${neighbors.map(clean).join(' · ')}`)
+    }
+    if (nearbyAreas.withinRadius.length) {
+      lines.push(`- Other regions within radius: ${nearbyAreas.withinRadius.map(clean).join(' · ')}`)
+    }
+  }
   if (snapshot.nearby?.length) {
     const scope =
       snapshot.nearbyScope === 'map'
