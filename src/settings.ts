@@ -245,7 +245,7 @@ function resetAIOverrides(previous: Settings, current: Settings): void {
 
 export function layerContextRevision(settings: Settings): string {
   // Version the saved text inputs as well as the user's AI settings.
-  return `2:${settings.layerAIRevision}:${layerAIFlagsRevision()}`
+  return `3:${settings.layerAIRevision}:${layerAIFlagsRevision()}`
 }
 
 export function layerContextNeedsRefresh(state: LayerChatState, settings: Settings): boolean {

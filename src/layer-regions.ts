@@ -318,7 +318,22 @@ export function regionNeighborhood(regions: LayerRegion[], point: Pt, radius: nu
     return { area, neighbors }
   })
   const nearby = regionsNearPolyline(regions, [point], radius, yScale).filter(region => !seen.has(region))
-  return { chain, adjacent, nearby }
+  let nearest: LayerRegion | undefined
+  let nearestDistance = Infinity
+  for (const region of [...adjacent.flatMap(({ neighbors }) => neighbors), ...nearby]) {
+    for (const { points } of shapes.get(region) ?? []) {
+      for (let i = 0; i < points.length; i += 1) {
+        const [ax, ay] = points[i]
+        const [bx, by] = points[(i + 1) % points.length]
+        const distance = segmentDistance(point, point, { x: ax, y: ay }, { x: bx, y: by }, yScale)
+        if (distance < nearestDistance) {
+          nearest = region
+          nearestDistance = distance
+        }
+      }
+    }
+  }
+  return { chain, adjacent, nearby, nearest }
 }
 
 /**

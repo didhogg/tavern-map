@@ -11,6 +11,7 @@ register(
 )
 const { itineraryRegions, regionChain, regionNeighborhood, regionsAtPoint, regionsNearPolyline } = await import('../src/layer-regions.ts')
 const { buildLayerContext } = await import('../src/layer-context.ts')
+const { LayerMapUI } = await import('../src/layer-map.ts')
 const { LAYER_STATE_KEY, loadLayerState } = await import('../src/layer-types.ts')
 const { layerContextNeedsRefresh, layerContextRevision, loadSettings } = await import('../src/settings.ts')
 
@@ -71,6 +72,39 @@ test('an unassigned point still lists areas inside its radius', () => {
   const result = regionNeighborhood([area], { x: 0.4, y: 0.6 }, 0.11)
   assert.deepEqual(result.adjacent, [])
   assert.deepEqual(result.nearby, [area])
+})
+
+test('nearest follows the boundary while directions stay relative to the containing area', () => {
+  const current = box('town', '河谷镇', 0.2, 0.4, 0.4, 0.6)
+  const east = box('east', '邻溪镇', 0.4, 0.4, 1, 0.6)
+  const west = box('west', '西镇', 0.1, 0.4, 0.2, 0.6)
+  const farm = box('farm', '牧场', 0.22, 0.63, 0.28, 0.68)
+  const panel = Object.assign(Object.create(LayerMapUI.prototype), {
+    pkg: { kind: 'image', width: 100, height: 100, regions: [current, east, west, farm] },
+    regionLabelCache: new Map(),
+    nearbyRadiusMapUnits: () => 0.2,
+  })
+  const nearEast = panel.buildNearbyAreas({ x: 0.39, y: 0.5 })
+  assert.equal(nearEast.relativeTo, '河谷镇')
+  assert.deepEqual(nearEast.adjacent[0].neighbors, [
+    { name: '邻溪镇', direction: 'E', nearest: true },
+    { name: '西镇', direction: 'W', nearest: undefined },
+  ])
+  assert.equal(nearEast.withinRadius[0].direction, 'S')
+  const nearWest = panel.buildNearbyAreas({ x: 0.21, y: 0.5 })
+  assert.equal(nearWest.adjacent[0].neighbors.find((item) => item.nearest)?.name, '西镇')
+  assert.equal(nearWest.withinRadius[0].direction, 'S')
+})
+
+test('nearest edge honors the map aspect ratio and closes unclosed rings', () => {
+  const current = box('town', 'Town', 0.3, 0.3, 0.6, 0.6)
+  const east = box('east', 'East', 0.6, 0.3, 0.8, 0.6)
+  east.polygons[0].pop()
+  const south = box('south', 'South', 0.3, 0.6, 0.6, 0.8)
+  const regions = [current, east, south]
+  const point = { x: 0.5, y: 0.55 }
+  assert.equal(regionNeighborhood(regions, point, 0).nearest?.id, 'south')
+  assert.equal(regionNeighborhood(regions, point, 0, 3).nearest?.id, 'east')
 })
 
 test('itinerary range finds crossed and nearby polygons along the actual bent route', () => {
@@ -150,11 +184,12 @@ test('saved neighboring regions stay above nearby POIs in the AI text', () => {
       mapName: '测试地图',
       aiRevision: layerContextRevision(settings),
       nearbyAreas: {
+        relativeTo: '河谷镇',
         adjacent: [
-          { area: '河谷镇', neighbors: ['邻溪镇'] },
-          { area: '西郡', neighbors: ['东郡'] },
+          { area: '河谷镇', neighbors: [{ name: '邻溪镇', direction: 'E', nearest: true }] },
+          { area: '西郡', neighbors: [{ name: '东郡', direction: 'NE' }] },
         ],
-        withinRadius: ['牧场'],
+        withinRadius: [{ name: '牧场', direction: 'SW' }],
       },
       nearby: [{ id: 'inn', name: '河边旅店', x: 0.3, y: 0.5, direction: 'E', distancePercent: 2 }],
       nearbyScope: 'radius',
@@ -163,11 +198,13 @@ test('saved neighboring regions stay above nearby POIs in the AI text', () => {
   const state = loadLayerState({ chatMetadata: { [LAYER_STATE_KEY]: saved } })
   assert.equal(layerContextNeedsRefresh(state, settings), false)
   assert.match(buildLayerContext(state),
-    /Nearby regions:\n- Bordering 河谷镇: 邻溪镇\n- Bordering 西郡: 东郡\n- Other regions within radius: 牧场\nNearby \(nearest 1, within radius\):\n- 河边旅店/)
+    /Nearby regions \(directions relative to 河谷镇\):\n- Bordering 河谷镇: 邻溪镇 \(E, nearest\)\n- Bordering 西郡: 东郡 \(NE\)\n- Other regions within radius: 牧场 \(SW\)\nNearby \(nearest 1, within radius\):\n- 河边旅店/)
   const older = loadLayerState({ chatMetadata: { [LAYER_STATE_KEY]: {
-    ...saved, context: { ...saved.context, aiRevision: '0:0', nearbyAreas: undefined },
+    ...saved, context: { ...saved.context, aiRevision: saved.context.aiRevision.replace(/^[^:]+:/, '2:'),
+      nearbyAreas: { adjacent: [{ area: '河谷镇', neighbors: ['邻溪镇'] }], withinRadius: ['牧场'] } },
   } } })
   assert.equal(layerContextNeedsRefresh(older, settings), true)
+  assert.match(buildLayerContext(older), /- Bordering 河谷镇: 邻溪镇\n/)
 })
 
 test('a ticked area elsewhere is sent as another area note', () => {

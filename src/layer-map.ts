@@ -5631,6 +5631,41 @@ export class LayerMapUI {
     return result
   }
 
+  private buildNearbyAreas(user: Pt, fallback?: LayerRegion): LayerContextSnapshot['nearbyAreas'] {
+    const regions = this.pkg?.regions
+    if (!regions?.length) return undefined
+    const yScale = this.itineraryYScale()
+    const { chain, adjacent, nearby, nearest } = regionNeighborhood(
+      regions, user, this.nearbyRadiusMapUnits(), yScale, fallback,
+    )
+    const anchorFor = (region: LayerRegion): Pt | undefined => {
+      const label = this.regionLabelPoint(region)
+      if (label) return label
+      // Tiny regions can still have a usable boundary even without a label.
+      const vertex = region.polygons.find((ring) => ring.length >= 3)?.[0]
+      return vertex ? { x: vertex[0], y: vertex[1] } : undefined
+    }
+    const current = chain[0]
+    const currentAnchor = current && anchorFor(current)
+    const origin = currentAnchor ?? user
+    const describe = (region: LayerRegion) => {
+      const target = anchorFor(region)
+      let direction: string | undefined
+      if (target) {
+        const dx = target.x - origin.x
+        const dy = (target.y - origin.y) * yScale
+        direction = Math.hypot(dx, dy) <= 1e-12 ? 'same map position' : this.directionFor(dx, dy)
+      }
+      return { name: region.name, direction, nearest: region === nearest || undefined }
+    }
+    return {
+      relativeTo: currentAnchor ? current?.name : undefined,
+      adjacent: adjacent.filter(({ neighbors }) => neighbors.length > 0)
+        .map(({ area, neighbors }) => ({ area: area.name, neighbors: neighbors.map(describe) })),
+      withinRadius: nearby.map(describe),
+    }
+  }
+
   /** Roads inside the nearby radius for the nearby list and AI. */
   private buildNearbyRoads(anchor: Pt, settings: Settings): LayerContextRoad[] {
     const index = this.roadIndex()
@@ -7362,9 +7397,6 @@ export class LayerMapUI {
     const contextGrid = this.gridConfig()
     const nearby = user ? this.buildNearby(user, settings, this.state.atPlaceId) : []
     const nearbyRoads = user ? this.buildNearbyRoads(user, settings) : []
-    const neighborhood = user && settings.layerNearbyAI && pkg.regions.length
-      ? regionNeighborhood(pkg.regions, user, this.nearbyRadiusMapUnits(), this.itineraryYScale(), region)
-      : undefined
     this.itineraryNoteRegionIds.clear()
     const itinerary = this.itinerary ? this.itineraryContext(this.itinerary, settings) : undefined
     const areaNotes = this.areaPartsForAI([...positionChain, ...placeChain], 'note', settings)
@@ -7423,12 +7455,7 @@ export class LayerMapUI {
       itinerary,
       nearby: nearby.length > 0 ? nearby : undefined,
       nearbyRoads: nearbyRoads.length > 0 ? nearbyRoads : undefined,
-      nearbyAreas: neighborhood && {
-        adjacent: neighborhood.adjacent
-          .filter(({ neighbors }) => neighbors.length > 0)
-          .map(({ area, neighbors }) => ({ area: area.name, neighbors: neighbors.map((neighbor) => neighbor.name) })),
-        withinRadius: neighborhood.nearby.map((area) => area.name),
-      },
+      nearbyAreas: user && settings.layerNearbyAI ? this.buildNearbyAreas(user, region) : undefined,
       nearbyAnchor: user ? 'my position' : undefined,
       nearbyScope: 'radius',
       nearbyCoords: settings.layerNearbyCoords,

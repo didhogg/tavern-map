@@ -1,6 +1,7 @@
 import { distanceUnitText, formatCellDistance } from './layer-distance'
 import type {
   LayerChatState,
+  LayerContextNearbyArea,
   LayerContextRoad,
   LayerGridConfig,
   LayerItineraryContextPiece,
@@ -51,6 +52,11 @@ function placeLine(
 function areaText(name: string, parents: string[] | undefined): string {
   const outer = (parents ?? []).map(clean).filter(Boolean)
   return outer.length > 0 ? `${clean(name)} (in ${outer.join(' · ')})` : clean(name)
+}
+
+function nearbyAreaText(area: LayerContextNearbyArea): string {
+  const details = [clean(area.direction), area.nearest ? 'nearest' : ''].filter(Boolean)
+  return details.length ? `${clean(area.name)} (${details.join(', ')})` : clean(area.name)
 }
 
 function roadLine(road: LayerContextRoad, grid: LayerGridConfig | undefined): string {
@@ -158,12 +164,12 @@ export function buildLayerContext(state: LayerChatState): string {
   }
   const nearbyAreas = snapshot.nearbyAreas
   if (nearbyAreas?.adjacent.length || nearbyAreas?.withinRadius.length) {
-    lines.push('Nearby regions:')
+    lines.push(`Nearby regions (directions relative to ${clean(nearbyAreas.relativeTo) || 'my position'}):`)
     for (const { area, neighbors } of nearbyAreas.adjacent) {
-      lines.push(`- Bordering ${clean(area)}: ${neighbors.map(clean).join(' · ')}`)
+      lines.push(`- Bordering ${clean(area)}: ${neighbors.map(nearbyAreaText).join(' · ')}`)
     }
     if (nearbyAreas.withinRadius.length) {
-      lines.push(`- Other regions within radius: ${nearbyAreas.withinRadius.map(clean).join(' · ')}`)
+      lines.push(`- Other regions within radius: ${nearbyAreas.withinRadius.map(nearbyAreaText).join(' · ')}`)
     }
   }
   if (snapshot.nearby?.length) {

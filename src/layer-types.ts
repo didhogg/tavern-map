@@ -420,6 +420,12 @@ export type LayerContextRoad = {
   direction?: string
 }
 
+export type LayerContextNearbyArea = {
+  name: string
+  direction?: string
+  nearest?: boolean
+}
+
 export type LayerContextSnapshot = {
   aiRevision?: string
   mapName: string
@@ -452,8 +458,9 @@ export type LayerContextSnapshot = {
   /** Fetched wiki/source text explicitly checked for AI context. */
   wikiTexts?: Array<{ title: string; text: string }>
   nearbyAreas?: {
-    adjacent: Array<{ area: string; neighbors: string[] }>
-    withinRadius: string[]
+    relativeTo?: string
+    adjacent: Array<{ area: string; neighbors: LayerContextNearbyArea[] }>
+    withinRadius: LayerContextNearbyArea[]
   }
   nearby?: LayerNearbyPlace[]
   /** Roads inside the nearby radius, nearest first. */
@@ -918,15 +925,28 @@ function validAreaContent(value: LayerContextSnapshot['areaNotes']): LayerContex
 
 function validNearbyAreas(value: LayerContextSnapshot['nearbyAreas']): LayerContextSnapshot['nearbyAreas'] {
   if (!value || typeof value !== 'object') return undefined
+  const readAreas = (items: unknown): LayerContextNearbyArea[] => Array.isArray(items)
+    ? items.flatMap((item) => {
+      // Older chats saved only the region names.
+      if (typeof item === 'string' && item.trim()) return [{ name: item }]
+      if (!item || typeof item.name !== 'string' || !item.name.trim()) return []
+      return [{
+        name: item.name,
+        direction: typeof item.direction === 'string' && item.direction.trim() ? item.direction : undefined,
+        nearest: item.nearest === true || undefined,
+      }]
+    })
+    : []
   const adjacent = Array.isArray(value.adjacent)
     ? value.adjacent.flatMap((group) => {
       if (!group || typeof group.area !== 'string' || !group.area.trim()) return []
-      const neighbors = stringList(group.neighbors)
-      return neighbors ? [{ area: group.area, neighbors }] : []
+      const neighbors = readAreas(group.neighbors)
+      return neighbors.length ? [{ area: group.area, neighbors }] : []
     })
     : []
-  const withinRadius = stringList(value.withinRadius) ?? []
-  return adjacent.length || withinRadius.length ? { adjacent, withinRadius } : undefined
+  const withinRadius = readAreas(value.withinRadius)
+  const relativeTo = typeof value.relativeTo === 'string' ? value.relativeTo : undefined
+  return adjacent.length || withinRadius.length ? { relativeTo, adjacent, withinRadius } : undefined
 }
 
 function validPlaceDetails(value: LayerFavoritePlace[] | undefined): LayerFavoritePlace[] | undefined {
