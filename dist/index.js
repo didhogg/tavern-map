@@ -53276,16 +53276,27 @@ var k4 = (e) => e ? " checked" : "", A4 = (e) => "value" in e, j4 = (e) => {
 		let t = this.target();
 		return t ? this.semanticRule(t, e) : void 0;
 	}
-	async *panelPages(e, t, n, r, i, a, o) {
-		if (!i && o !== "save" && t.revision != null && e.startsWith("country:")) for await (let i of this.api.pages("/v2/semantics", {
-			streamId: t.streamId,
-			snapshotRevision: t.revision,
-			kind: "group",
-			source: "engine",
-			subjectId: e,
-			q: r,
-			limit: h4
-		}, n)) yield i.items.filter((e) => b2(e) && e.availability?.observed !== !1);
+	async *panelPages(e, t, n, r, i, a = !0, o) {
+		if (!(o === "save" || t.revision == null || i?.startsWith("engine:") || i?.startsWith("save:"))) {
+			if (e !== "global" && this.status?.coverage.semanticGroups?.panelTree) for await (let a of this.api.pages("/v2/semantics", {
+				...this.semanticQuery(t),
+				kind: "group",
+				subjectId: e,
+				parentGroupId: i,
+				tier: i ? void 0 : "main",
+				q: r,
+				limit: h4
+			}, n)) yield a.items.filter((e) => e.availability?.applicable !== !1 && (i || e.availability?.listing === "available" && e.panelTitle && b2(e)));
+			if (!i && a && e.startsWith("country:")) for await (let i of this.api.pages("/v2/semantics", {
+				streamId: t.streamId,
+				snapshotRevision: t.revision,
+				kind: "group",
+				source: "engine",
+				subjectId: e,
+				q: r,
+				limit: h4
+			}, n)) yield i.items.filter((e) => b2(e) && e.availability?.observed !== !1);
+		}
 	}
 	async readGroups(e, t, n, r) {
 		let i = [];
@@ -55082,7 +55093,7 @@ var k4 = (e) => e ? " checked" : "", A4 = (e) => "value" in e, j4 = (e) => {
         ${this.semanticCheck("panel:" + t.groupId, this.semanticRule(e, t), "勾选 " + n)}
         <button type="button" class="tm-hoi-row-title tm-hoi-navigate" data-hv-action="semantic-group" data-id="${X(t.groupId)}">${X(n)}</button>
         </div></li>`;
-		}).join(""), a = e.subjectId.startsWith("country:") ? t ? "没有名称相符的面板。" : "这个国家暂时没有作者报告，下次拉取存档后再看。" : "作者报告按国家整理，请从国家列表打开。";
+		}).join(""), a = t ? "没有名称相符的面板。" : "这个对象当前没有可列出的面板。";
 		return `<div class="tm-hoi-search"><input type="search" data-hv-setting="group-search" aria-label="按面板名查找"
       placeholder="按面板名查找" value="${X(this.groupSearch)}">${O4("group-search", "搜索", "", this.pending)}</div>
       ${r.length ? this.selectAll("panels", n, "全选当前面板列表") : ""}

@@ -1006,9 +1006,17 @@ export class Hoi4Panel {
   }
 
   private async *panelPages(id: string, point: Point, signal: AbortSignal, query?: string, parent?: string,
-    _includeEngine?: boolean, dataSource?: SelectionRule['dataSource']): AsyncGenerator<SemanticGroup[]> {
-    // 只列作者工具给这份存档整理的国家报告面板。游戏界面窗口和存档原始栏目不再列出。
-    if (parent || dataSource === 'save' || point.revision == null || !id.startsWith('country:')) return
+    includeEngine = true, dataSource?: SelectionRule['dataSource']): AsyncGenerator<SemanticGroup[]> {
+    if (dataSource === 'save' || point.revision == null || parent?.startsWith('engine:') || parent?.startsWith('save:')) return
+    if (id !== 'global' && this.status?.coverage.semanticGroups?.panelTree) {
+      for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { ...this.semanticQuery(point),
+        kind: 'group', subjectId: id, parentGroupId: parent, tier: parent ? undefined : 'main', q: query, limit: PAGE }, signal)) {
+        // 子组跟随游戏原有结构。主目录只放确认适用、且确实有游戏标题的面板。
+        yield page.items.filter(group => group.availability?.applicable !== false &&
+          (parent || (group.availability?.listing === 'available' && group.panelTitle && panelTitle(group))))
+      }
+    }
+    if (parent || !includeEngine || !id.startsWith('country:')) return
     for await (const page of this.api!.pages<SemanticGroup>('/v2/semantics', { streamId: point.streamId,
       snapshotRevision: point.revision, kind: 'group', source: 'engine', subjectId: id, q: query, limit: PAGE }, signal)) {
       yield page.items.filter((group) => panelTitle(group) && group.availability?.observed !== false)
@@ -2688,7 +2696,6 @@ export class Hoi4Panel {
   private panelDirectory(target: Subject): string {
     const search = this.groupFilter || undefined
     const rule = this.semanticRule(target, undefined, { panelList: true, panelSearch: search, dataSource: 'panel' })
-    // 面板列表只有作者报告的面板，名称就是作者给的栏目名。
     const panels = this.groups.filter((group) => panelTitle(group))
     const rows = panels.map((group) => {
       const label = panelTitle(group)!
@@ -2697,8 +2704,7 @@ export class Hoi4Panel {
         <button type="button" class="tm-hoi-row-title tm-hoi-navigate" data-hv-action="semantic-group" data-id="${esc(group.groupId)}">${esc(label)}</button>
         </div></li>`
     }).join('')
-    const empty = !target.subjectId.startsWith('country:') ? '作者报告按国家整理，请从国家列表打开。'
-      : search ? '没有名称相符的面板。' : '这个国家暂时没有作者报告，下次拉取存档后再看。'
+    const empty = search ? '没有名称相符的面板。' : '这个对象当前没有可列出的面板。'
     return `<div class="tm-hoi-search"><input type="search" data-hv-setting="group-search" aria-label="按面板名查找"
       placeholder="按面板名查找" value="${esc(this.groupSearch)}">${button('group-search', '搜索', '', this.pending)}</div>
       ${panels.length ? this.selectAll('panels', rule, '全选当前面板列表') : ''}

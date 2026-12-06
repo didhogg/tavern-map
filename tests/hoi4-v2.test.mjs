@@ -54,7 +54,7 @@ test('作者判断完成后刷新打开面板子组里等待中的文字', () =>
   assert.equal(panel.pendingAuthorText(group), true)
 })
 
-test('数据和广播的面板列表只列作者报告里有名称、有内容的面板，并读完所有分页', async () => {
+test('没有游戏面板索引时，读取作者报告的所有可读栏目', async () => {
   const point = { streamId: 'fixture', revision: 2, semanticRevision: 'sem-fixture' }
   const queries = []
   const engine = Array.from({ length: 130 }, (_, index) => ({ groupId: 'engine:s' + index, displayName: '栏目 ' + index,
@@ -78,6 +78,31 @@ test('数据和广播的面板列表只列作者报告里有名称、有内容�
   assert.deepEqual(await lookup('country:ABC', undefined, 'save'), [])
   assert.deepEqual(await lookup('state:12'), [])
   assert.equal(queries.length, 1)
+})
+
+test('游戏给出正式标题和适用范围的面板，与作者报告一起进入数据和广播目录', async () => {
+  const point = { streamId: 'fixture', revision: 2, semanticRevision: 'sem-fixture' }
+  const engine = { groupId: 'engine:overview', displayName: '概览', availability: { observed: true } }
+  const real = { groupId: 'group:root', panelTitle: '游戏生产面板', availability: { applicable: true, listing: 'available' } }
+  const child = { groupId: 'group:child', parentGroupId: real.groupId, panelTitle: null,
+    availability: { applicable: true } }
+  const panel = Object.assign(Object.create(Hoi4Panel.prototype), {
+    point, tab: 'data', status: { coverage: { semanticGroups: { panelTree: true } } },
+    api: { async *pages(_path, query) {
+      if (query.source === 'engine') yield { items: [engine] }
+      else if (query.parentGroupId) yield { items: [child] }
+      else yield { items: [real,
+        { ...real, groupId: 'group:no-name', panelTitle: null },
+        { ...real, groupId: 'group:popup', availability: { applicable: true, listing: 'unconfirmed' } },
+      ] }
+    } },
+  })
+  const country = { subjectId: 'country:ABC' }
+  assert.deepEqual(await panel.readGroups(country, signal), [real, engine])
+  panel.tab = 'broadcast'
+  assert.deepEqual(await panel.readGroups(country, signal), [real, engine])
+  assert.deepEqual(await panel.readGroups({ subjectId: 'state:1' }, signal), [real])
+  assert.deepEqual(await panel.readGroups(country, signal, undefined, real.groupId), [child])
 })
 
 test('作者报告只显示游戏里查得到名称的条目，编号、空位和重复读数不显示', async () => {
